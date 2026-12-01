@@ -1,4 +1,16 @@
 <?php
+if (session_status() === PHP_SESSION_NONE) {
+    session_start();
+}
+if (!isset($_SESSION['ma_nd'])) {
+    header("Location: ../auth/login.php");
+    exit();
+}
+if (!in_array($_SESSION['vai_tro'] ?? '', ['admin', 'thukho'], true)) {
+    header("Location: index.php?msg=" . urlencode("Bạn không có quyền thực hiện thao tác này.") . "&type=danger");
+    exit();
+}
+?>
 require_once '../config/db.php';
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {

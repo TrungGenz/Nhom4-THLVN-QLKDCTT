@@ -1,4 +1,13 @@
 <?php
+if (session_status() === PHP_SESSION_NONE) {
+    session_start();
+}
+if (!isset($_SESSION['ma_nd'])) {
+    header("Location: ../auth/login.php");
+    exit();
+}
+$is_quan_ly = in_array($_SESSION['vai_tro'] ?? '', ['admin', 'thukho'], true);
+
 require_once '../config/db.php';
 
 $thong_bao =$_GET['msg'] ?? '';
@@ -19,7 +28,7 @@ $sql = "SELECT * FROM dung_cu WHERE 1=1";
 $params = [];$types = "";
 
 if ($keyword !== '') {$sql .= " AND ten_dc LIKE ?";
-    $params[] = '%' . $keyword . '\%';$types .= "s";
+    $params[] = '%' . $keyword . '%';$types .= "s";
 }
 
 if ($loai_loc !== '') {$sql .= " AND loai_dc = ?";
@@ -393,7 +402,8 @@ $so_luong_loai_hien_thi = count($items);
             </div>
             <div class="nav-section-label">KHÔNG GIAN QUẢN TRỊ</div>
             <ul class="nav-list">
-                <li class="nav-item"><a href="../index.php"><span>⊞</span><span>Trang chủ</span></a></li>
+
+                <li class="nav-item"><a href="../auth/dashboard.php"><span>⊞</span><span>Trang chủ</span></a></li>
                 <li class="nav-item"><a href="../auth/index.php"><span>👥</span><span>Quản lý tài khoản</span></a></li>
                 <li class="nav-item"><a href="index.php" class="active"><span>📦</span><span>Quản lý kho</span></a></li>
                 <li class="nav-item"><a href="../muontra/index.php"><span>✓</span><span>Duyệt phiếu</span></a></li>
@@ -460,8 +470,12 @@ $so_luong_loai_hien_thi = count($items);
                         <a href="index.php" class="btn-reset">Đặt lại</a>
                     <?php endif; ?>
                 </form>
+                <?php if ($is_quan_ly): ?>
 
                 <a href="them.php" class="btn-add">+ Thêm dụng cụ</a>
+                <?php endif; ?>
+                
+
             </div>
 
             <section class="panel-card">
@@ -534,11 +548,13 @@ $so_luong_loai_hien_thi = count($items);
                                         </td>
                                         <td class="num">
                                             <div class="row-actions">
+                                                <?php if ($is_quan_ly): ?>
                                                 <a href="sua.php?ma_dc=<?= (int)$row['ma_dc'] ?>" class="icon-btn icon-edit" title="Sửa dụng cụ">✎</a>
                                                 <form method="POST" action="xoa.php" style="display:inline;" onsubmit="return confirm('Xóa dụng cụ này?');">
                                                     <input type="hidden" name="ma_dc" value="<?= (int)$row['ma_dc'] ?>">
                                                     <button type="submit" class="icon-btn icon-del" title="Xóa dụng cụ">🗑</button>
                                                 </form>
+                                                <?php endif; ?>
                                             </div>
                                         </td>
                                     </tr>

@@ -1,4 +1,16 @@
 <?php
+if (session_status() === PHP_SESSION_NONE) {
+    session_start();
+}
+if (!isset($_SESSION['ma_nd'])) {
+    header("Location: ../auth/login.php");
+    exit();
+}
+if (!in_array($_SESSION['vai_tro'] ?? '', ['admin', 'thukho'], true)) {
+    header("Location: index.php?msg=" . urlencode("Bạn không có quyền thực hiện thao tác này.") . "&type=danger");
+    exit();
+}
+?>
 require_once '../config/db.php';
 
 $ma_dc = (int)($_GET['ma_dc'] ?? $_POST['ma_dc'] ?? 0);
@@ -253,7 +265,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             </div>
             <div class="nav-section-label">KHÔNG GIAN QUẢN TRỊ</div>
             <ul class="nav-list">
-                <li class="nav-item"><a href="../index.php"><span>⊞</span><span>Trang chủ</span></a></li>
+                <li class="nav-item"><a href="../auth/dashboard.php"><span>⊞</span><span>Trang chủ</span></a></li>
                 <li class="nav-item"><a href="../auth/index.php"><span>👥</span><span>Quản lý tài khoản</span></a></li>
                 <li class="nav-item"><a href="index.php" class="active"><span>📦</span><span>Quản lý kho</span></a></li>
                 <li class="nav-item"><a href="../muontra/index.php"><span>✓</span><span>Duyệt phiếu</span></a></li>
@@ -307,7 +319,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             <label>Tình trạng</label>
                             <?php $tt = $item['tinh_trang']; ?>
                             <select name="tinh_trang" class="control">
-                                <option value="Mới" <?= $tt === 'Mới' ? 'selected' : '' ?>>Mới</option>
                                 <option value="Tốt" <?= $tt === 'Tốt' ? 'selected' : '' ?>>Tốt</option>
                                 <option value="Bảo trì" <?= $tt === 'Bảo trì' ? 'selected' : '' ?>>Bảo trì</option>
                                 <option value="Hư hỏng" <?= $tt === 'Hư hỏng' ? 'selected' : '' ?>>Hư hỏng</option>
