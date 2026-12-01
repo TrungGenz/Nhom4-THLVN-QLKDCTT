@@ -2,7 +2,6 @@
 session_start();
 require_once '../config/db.php';
 
-// Nếu đã đăng nhập thì chuyển thẳng sang Dashboard
 if (isset($_SESSION['ma_nd'])) {
     header("Location: dashboard.php");
     exit();
@@ -66,7 +65,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <div class="login-wrapper">
         <div class="login-card">
             <h1 class="login-title">Đăng nhập hệ thống</h1>
-            <p class="login-sub">Nhập tài khoản và mật khẩu để tiếp tục sử dụng hệ thống.</p>
+            <p class="login-sub">Nhập tài khoản và mật khẩu để tiếp tục sử dụng sử dụng hệ thống.</p>
 
             <form method="POST" action="">
                 <div class="form-group">
@@ -83,6 +82,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 </div>
 
                 <button type="submit" class="btn-login">Đăng nhập</button>
+
+                <div style="text-align: center; margin-top: 14px;">
+                    <a href="register.php" style="color: #2563eb; text-decoration: none; font-size: 14px;">Chưa có tài khoản? Đăng ký ngay</a>
+                </div>
             </form>
         </div>
 

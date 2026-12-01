@@ -2,7 +2,6 @@
 session_start();
 require_once '../config/db.php';
 
-// Chặn truy cập nếu chưa đăng nhập
 if (!isset($_SESSION['ma_nd'])) {
     header("Location: login.php");
     exit();
@@ -10,7 +9,7 @@ if (!isset($_SESSION['ma_nd'])) {
 
 $ma_nd = (int)$_SESSION['ma_nd'];
 $ho_ten = $_SESSION['ho_ten'];
-$vai_tro = $_SESSION['vai_tro']; // 'admin', 'thukho', 'nguoimuon'
+$vai_tro = $_SESSION['vai_tro'];
 
 $ten_vai_tro = match ($vai_tro) {
     'admin' => 'Quản trị viên',
@@ -31,12 +30,10 @@ $thu_vn = [
 ];
 $ngay_hien_tai = $thu_vn[date('l')] . ', ' . date('d/m/Y');
 
-// 1. Lấy Tổng dụng cụ từ bảng dung_cu
 $res_dc = $conn->query("SELECT COALESCE(SUM(so_luong_tong), 0) AS tong_dc, COALESCE(SUM(so_luong_kha_dung), 0) AS kha_dung FROM dung_cu")->fetch_assoc();
 $tong_dung_cu = (int)$res_dc['tong_dc'];
 $kha_dung = (int)$res_dc['kha_dung'];
 
-// 2. Lấy Số phiếu đang mượn & Phiếu quá hạn từ bảng phieu_muon
 if ($vai_tro === 'nguoimuon') {
     $stmt_pm = $conn->prepare("
         SELECT
@@ -61,7 +58,6 @@ if ($vai_tro === 'nguoimuon') {
 $so_phieu_dang_muon = (int)($res_pm['dang_muon'] ?? 0);
 $phieu_qua_han = (int)($res_pm['qua_han'] ?? 0);
 
-// 3. Lấy danh sách phiếu mượn gần nhất
 $danh_sach_phieu = [];
 if ($vai_tro === 'nguoimuon') {
     $stmt_list = $conn->prepare("
@@ -100,7 +96,6 @@ if ($vai_tro === 'nguoimuon') {
 </head>
 <body>
 
-    <!-- SIDEBAR PHÂN QUYỀN THEO VAI_TRO (admin, thukho, nguoimuon) -->
     <aside class="sidebar">
         <div>
             <div class="brand">
@@ -143,7 +138,7 @@ if ($vai_tro === 'nguoimuon') {
                         </a>
                     </li>
                     <li>
-                        <a href="../muontra/vipham.php" class="nav-link">
+                        <a href="../muontra/index.php?trang_thai=Quá+hạn" class="nav-link">
                             <i class="fa-solid fa-triangle-exclamation"></i> Quản lý bàn giao/vi phạm
                         </a>
                     </li>
@@ -185,7 +180,6 @@ if ($vai_tro === 'nguoimuon') {
         </div>
     </aside>
 
-    <!-- MAIN CONTENT -->
     <div class="main-wrapper">
         <header class="top-header">
             <div class="breadcrumb">
@@ -214,7 +208,6 @@ if ($vai_tro === 'nguoimuon') {
                 </div>
             </div>
 
-            <!-- 3 THẺ SỐ LIỆU TỔNG QUAN -->
             <div class="kpi-grid">
                 <div class="kpi-card kpi-blue">
                     <div class="kpi-top">
@@ -244,7 +237,6 @@ if ($vai_tro === 'nguoimuon') {
                 </div>
             </div>
 
-            <!-- BẢNG PHIẾU MƯỢN GẦN NHẤT -->
             <div class="card">
                 <div class="card-header">
                     <h2 class="card-title">Phiếu mượn gần đây</h2>
