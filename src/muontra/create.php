@@ -80,26 +80,30 @@ while ($row = $ds_dung_cu->fetch_assoc()) {
     <title>Lập phiếu mượn dụng cụ</title>
     <link rel="stylesheet" href="../assets/css/style.css">
     <style>
-        body { font-family: Arial, sans-serif; max-width: 800px; margin: 24px auto; padding: 0 16px; }
+        body { display: block; font-family: Arial, sans-serif; max-width: 800px; margin: 24px auto; padding: 0 16px; }
         .form-group { margin-bottom: 14px; }
         label { display: block; font-weight: bold; margin-bottom: 6px; }
         select, input, textarea { width: 100%; padding: 8px; box-sizing: border-box; }
         .item-row { display: flex; gap: 10px; margin-bottom: 8px; }
         .item-row select { flex: 3; }
         .item-row input { flex: 1; }
-        .btn { padding: 8px 14px; cursor: pointer; }
+        .btn { display: inline-block; padding: 8px 14px; border: 1px solid #ccc; border-radius: 4px; text-decoration: none; color: #333; background: #f8f9fa; margin-right: 6px; cursor: pointer; }
         .alert-success { background: #e6ffed; border: 1px solid #34c759; padding: 10px; margin-bottom: 14px; }
         .alert-error { background: #ffeaea; border: 1px solid #ff3b30; padding: 10px; margin-bottom: 14px; }
     </style>
 </head>
 <body>
-    <h2>Lập phiếu mượn dụng cụ</h2>
+<div style="margin-bottom: 16px;">
+    <a href="../auth/dashboard.php" class="btn">← Trang chủ</a>
+    <a href="index.php" class="btn">Quay lại danh sách</a>
+</div>
+<h2>Lập phiếu mượn dụng cụ</h2>
 
-    <?php if ($thong_bao): ?>
-        <div class="<?= $loai_tb === 'success' ? 'alert-success' : 'alert-error' ?>">
-            <?= htmlspecialchars($thong_bao) ?>
-        </div>
-    <?php endif; ?>
+<?php if ($thong_bao): ?>
+    <div class="<?= $loai_tb === 'success' ? 'alert-success' : 'alert-error' ?>">
+        <?= htmlspecialchars($thong_bao) ?>
+    </div>
+<?php endif; ?>
 
     <form method="POST">
         <div class="form-group">

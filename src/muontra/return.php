@@ -106,7 +106,7 @@ $mac_dinh_ngay_tra = date('Y-m-d\TH:i');
     <title>Xác nhận trả đồ - Phiếu #<?= $ma_pm ?></title>
     <link rel="stylesheet" href="../assets/css/style.css">
     <style>
-        body { font-family: Arial, sans-serif; max-width: 920px; margin: 24px auto; padding: 0 16px; }
+        body { display: block; font-family: Arial, sans-serif; max-width: 920px; margin: 24px auto; padding: 0 16px; }
         .form-group { margin-bottom: 14px; }
         label { display: block; font-weight: bold; margin-bottom: 6px; }
         input[type="datetime-local"], input[type="text"], input[type="number"] { width: 100%; padding: 7px; box-sizing: border-box; }

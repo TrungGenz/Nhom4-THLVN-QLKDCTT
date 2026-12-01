@@ -47,7 +47,7 @@ $result = $stmt->get_result();
     <title>Danh sách phiếu mượn</title>
     <link rel="stylesheet" href="../assets/css/style.css">
     <style>
-        body { font-family: Arial, sans-serif; max-width: 1050px; margin: 24px auto; padding: 0 16px; }
+        body { display: block; font-family: Arial, sans-serif; max-width: 1050px; margin: 24px auto; padding: 0 16px; }
         .top-bar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; gap: 12px; flex-wrap: wrap; }
         .filter-bar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
         .filter-btn { padding: 6px 12px; border: 1px solid #ccc; text-decoration: none; color: #222; border-radius: 4px; }
@@ -64,6 +64,8 @@ $result = $stmt->get_result();
 <body>
     <div class="top-bar">
         <h2>Danh sách phiếu mượn dụng cụ</h2>
+        <div>
+        <a href="../auth/dashboard.php" class="btn">← Quay lại Trang chủ</a>
         <a href="create.php" class="btn btn-primary">+ Lập phiếu mượn</a>
     </div>
 

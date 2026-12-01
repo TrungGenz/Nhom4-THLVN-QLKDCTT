@@ -87,7 +87,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $phieu && $loi === '') {
     <title>Duyệt phiếu mượn #<?= $ma_pm ?></title>
     <link rel="stylesheet" href="../assets/css/style.css">
     <style>
-        body { font-family: Arial, sans-serif; max-width: 820px; margin: 24px auto; padding: 0 16px; }
+        body { display: block; font-family: Arial, sans-serif; max-width: 820px; margin: 24px auto; padding: 0 16px; }
         table { width: 100%; border-collapse: collapse; margin: 14px 0; }
         th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; }
         th { background: #f4f6f8; }
