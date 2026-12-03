@@ -7,6 +7,12 @@ if (!isset($_SESSION['ma_nd'])) {
     exit();
 }
 
+// Bắt buộc đổi mật khẩu nếu tài khoản vừa được Admin reset
+if (!empty($_SESSION['bat_buoc_doi_mk'])) {
+    header("Location: doi_mat_khau.php");
+    exit();
+}
+
 $ma_nd = (int)$_SESSION['ma_nd'];
 $ho_ten = $_SESSION['ho_ten'];
 $vai_tro = $_SESSION['vai_tro'];
@@ -120,13 +126,13 @@ if ($vai_tro === 'nguoimuon') {
 
                 <?php if ($vai_tro === 'admin'): ?>
                     <li>
-                        <a href="../baocao/index.php" class="nav-link">
+                        <a href="index.php" class="nav-link">
                             <i class="fa-solid fa-users"></i> Quản lý tài khoản
                         </a>
                     </li>
                 <?php endif; ?>
 
-                <?php if ($vai_tro === 'admin' || $vai_tro === 'thukho'): ?>
+                <?php if (in_array($vai_tro, ['admin', 'thukho'], true)): ?>
                     <li>
                         <a href="../dungcu/index.php" class="nav-link">
                             <i class="fa-solid fa-cube"></i> Quản lý kho

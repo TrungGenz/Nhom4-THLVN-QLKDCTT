@@ -1,5 +1,23 @@
 <?php
+session_start();
 require_once '../config/db.php';
+
+// Chặn truy cập nếu chưa đăng nhập
+if (!isset($_SESSION['ma_nd'])) {
+    header("Location: ../auth/login.php");
+    exit();
+}
+if (!empty($_SESSION['bat_buoc_doi_mk'])) {
+    header("Location: ../auth/doi_mat_khau.php");
+    exit();
+}
+
+$ma_nd = (int)$_SESSION['ma_nd'];
+$vai_tro = $_SESSION['vai_tro'] ?? 'nguoimuon';
+$is_admin = ($vai_tro === 'admin');
+
+$thong_bao = $_GET['msg'] ?? '';
+$loai_thong_bao = $_GET['type'] ?? 'success';
 
 $trang_thai_loc = $_GET['trang_thai'] ?? '';
 $ds_trang_thai = ['Chờ duyệt', 'Đang mượn', 'Đã trả', 'Quá hạn'];
@@ -22,13 +40,25 @@ $sql = "
     LEFT JOIN chi_tiet_muon ct ON pm.ma_pm = ct.ma_pm
 ";
 
+$conditions = [];
 $params = [];
 $types = '';
 
+// Nếu là sinh viên -> chỉ lấy phiếu mượn của chính sinh viên đó
+if ($vai_tro === 'nguoimuon') {
+    $conditions[] = "pm.ma_nd = ?";
+    $params[] = $ma_nd;
+    $types .= 'i';
+}
+
 if ($trang_thai_loc !== '' && in_array($trang_thai_loc, $ds_trang_thai, true)) {
-    $sql .= " WHERE pm.trang_thai = ?";
+    $conditions[] = "pm.trang_thai = ?";
     $params[] = $trang_thai_loc;
     $types .= 's';
+}
+
+if (!empty($conditions)) {
+    $sql .= " WHERE " . implode(" AND ", $conditions);
 }
 
 $sql .= " GROUP BY pm.ma_pm ORDER BY pm.ma_pm DESC";
@@ -44,18 +74,21 @@ $result = $stmt->get_result();
 <html lang="vi">
 <head>
     <meta charset="UTF-8">
-    <title>Danh sách phiếu mượn</title>
+    <title><?= $vai_tro === 'nguoimuon' ? 'Phiếu mượn của tôi' : 'Danh sách phiếu mượn' ?></title>
     <link rel="stylesheet" href="../assets/css/style.css">
     <style>
-        body { display: block; font-family: Arial, sans-serif; max-width: 1050px; margin: 24px auto; padding: 0 16px; }
+        body { display: block; font-family: Arial, sans-serif; max-width: 1050px; margin: 24px auto; padding: 0 16px; background: #f8fafc; color: #0f172a; }
         .top-bar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; gap: 12px; flex-wrap: wrap; }
         .filter-bar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
-        .filter-btn { padding: 6px 12px; border: 1px solid #ccc; text-decoration: none; color: #222; border-radius: 4px; }
-        .filter-btn.active { background: #1d4ed8; color: #fff; border-color: #1d4ed8; }
-        table { width: 100%; border-collapse: collapse; }
-        th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; vertical-align: top; }
-        th { background: #f4f6f8; }
-        .btn { display: inline-block; padding: 5px 10px; text-decoration: none; border-radius: 4px; font-size: 13px; border: 1px solid #ccc; color: #222; background: #fff; }
+        .filter-btn { padding: 6px 12px; border: 1px solid #cbd5e1; text-decoration: none; color: #334155; border-radius: 6px; background: #fff; font-size: 13px; }
+        .filter-btn.active { background: #1d4ed8; color: #fff; border-color: #1d4ed8; font-weight: 600; }
+        .alert { padding: 12px 16px; border-radius: 8px; margin-bottom: 16px; font-size: 14px; }
+        .alert-success { background: #f0fdf4; color: #15803d; border: 1px solid #bbf7d0; }
+        .alert-danger { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
+        table { width: 100%; border-collapse: collapse; background: #fff; }
+        th, td { border: 1px solid #e2e8f0; padding: 10px 12px; text-align: left; vertical-align: middle; font-size: 13px; }
+        th { background: #f1f5f9; color: #475569; font-weight: 600; }
+        .btn { display: inline-block; padding: 7px 12px; text-decoration: none; border-radius: 6px; font-size: 13px; border: 1px solid #cbd5e1; color: #1e293b; background: #fff; font-weight: 600; }
         .btn-primary { background: #1d4ed8; color: #fff; border-color: #1d4ed8; }
         .btn-approve { background: #15803d; color: #fff; border-color: #15803d; }
         .btn-return { background: #b45309; color: #fff; border-color: #b45309; }
@@ -63,17 +96,24 @@ $result = $stmt->get_result();
 </head>
 <body>
     <div class="top-bar">
-        <h2>Danh sách phiếu mượn dụng cụ</h2>
-        <div>
-        <a href="../auth/dashboard.php" class="btn">← Quay lại Trang chủ</a>
-        <a href="create.php" class="btn btn-primary">+ Lập phiếu mượn</a>
+        <h2><?= $vai_tro === 'nguoimuon' ? 'Phiếu mượn dụng cụ của tôi' : 'Danh sách phiếu mượn dụng cụ' ?></h2>
+        <div style="display:flex; gap:8px;">
+            <a href="../auth/dashboard.php" class="btn">← Quay lại Trang chủ</a>
+            <a href="create.php" class="btn btn-primary">+ Lập phiếu mượn</a>
+        </div>
     </div>
+
+    <?php if ($thong_bao !== ''): ?>
+        <div class="alert alert-<?= $loai_thong_bao === 'danger' ? 'danger' : 'success' ?>">
+            <?= htmlspecialchars($thong_bao, ENT_QUOTES, 'UTF-8') ?>
+        </div>
+    <?php endif; ?>
 
     <div class="filter-bar">
         <a href="index.php" class="filter-btn <?= $trang_thai_loc === '' ? 'active' : '' ?>">Tất cả</a>
         <?php foreach ($ds_trang_thai as $tt): ?>
             <a href="index.php?trang_thai=<?= urlencode($tt) ?>" class="filter-btn <?= $trang_thai_loc === $tt ? 'active' : '' ?>">
-                <?= htmlspecialchars($tt) ?>
+                <?= htmlspecialchars($tt, ENT_QUOTES, 'UTF-8') ?>
             </a>
         <?php endforeach; ?>
     </div>
@@ -95,29 +135,41 @@ $result = $stmt->get_result();
         <tbody>
             <?php if ($result->num_rows === 0): ?>
                 <tr>
-                    <td colspan="9">Không có phiếu mượn nào phù hợp với bộ lọc.</td>
+                    <td colspan="9" style="text-align:center; color:#64748b; padding:24px;">Không có phiếu mượn nào phù hợp với bộ lọc.</td>
                 </tr>
             <?php else: ?>
                 <?php while ($row = $result->fetch_assoc()): ?>
                     <tr>
-                        <td>#<?= (int)$row['ma_pm'] ?></td>
+                        <td><strong>#<?= (int)$row['ma_pm'] ?></strong></td>
                         <td>
-                            <?= htmlspecialchars($row['ho_ten']) ?><br>
-                            <small>(<?= htmlspecialchars($row['ten_dang_nhap']) ?>)</small>
+                            <?= htmlspecialchars($row['ho_ten'], ENT_QUOTES, 'UTF-8') ?><br>
+                            <small style="color:#64748b;">(<?= htmlspecialchars($row['ten_dang_nhap'], ENT_QUOTES, 'UTF-8') ?>)</small>
                         </td>
-                        <td><?= htmlspecialchars($row['ngay_muon']) ?></td>
-                        <td><?= htmlspecialchars($row['han_tra']) ?></td>
-                        <td><?= htmlspecialchars($row['ngay_tra_thuc_te'] ?? '-') ?></td>
+                        <td><?= htmlspecialchars($row['ngay_muon'], ENT_QUOTES, 'UTF-8') ?></td>
+                        <td><?= htmlspecialchars($row['han_tra'], ENT_QUOTES, 'UTF-8') ?></td>
+                        <td><?= htmlspecialchars($row['ngay_tra_thuc_te'] ?? '-', ENT_QUOTES, 'UTF-8') ?></td>
                         <td><?= (int)$row['tong_so_luong'] ?> món (<?= (int)$row['so_loai_dc'] ?> loại)</td>
-                        <td><strong><?= htmlspecialchars($row['trang_thai']) ?></strong></td>
-                        <td><?= htmlspecialchars($row['ghi_chu'] ?? '') ?></td>
+                        <td><strong><?= htmlspecialchars($row['trang_thai'], ENT_QUOTES, 'UTF-8') ?></strong></td>
+                        <td><?= htmlspecialchars($row['ghi_chu'] ?? '', ENT_QUOTES, 'UTF-8') ?></td>
                         <td>
-                            <?php if ($row['trang_thai'] === 'Chờ duyệt'): ?>
-                                <a href="approve.php?id=<?= (int)$row['ma_pm'] ?>" class="btn btn-approve">Duyệt phiếu</a>
-                            <?php elseif ($row['trang_thai'] === 'Đang mượn' || $row['trang_thai'] === 'Quá hạn'): ?>
-                                <a href="return.php?id=<?= (int)$row['ma_pm'] ?>" class="btn btn-return">Xác nhận trả</a>
+                            <?php if ($is_admin): ?>
+                                <?php if ($row['trang_thai'] === 'Chờ duyệt'): ?>
+                                    <a href="approve.php?id=<?= (int)$row['ma_pm'] ?>" class="btn btn-approve">Duyệt phiếu</a>
+                                <?php elseif ($row['trang_thai'] === 'Đang mượn' || $row['trang_thai'] === 'Quá hạn'): ?>
+                                    <a href="return.php?id=<?= (int)$row['ma_pm'] ?>" class="btn btn-return">Xác nhận trả</a>
+                                <?php else: ?>
+                                    <span style="color:#64748b;">Hoàn tất</span>
+                                <?php endif; ?>
                             <?php else: ?>
-                                <span>Hoàn tất</span>
+                                <?php if ($row['trang_thai'] === 'Chờ duyệt'): ?>
+                                    <span style="color:#d97706; font-weight:600;">Chờ admin duyệt</span>
+                                <?php elseif ($row['trang_thai'] === 'Đang mượn'): ?>
+                                    <span style="color:#2563eb; font-weight:600;">Đang mượn</span>
+                                <?php elseif ($row['trang_thai'] === 'Quá hạn'): ?>
+                                    <span style="color:#dc2626; font-weight:600;">Quá hạn</span>
+                                <?php else: ?>
+                                    <span style="color:#16a34a; font-weight:600;">Hoàn tất</span>
+                                <?php endif; ?>
                             <?php endif; ?>
                         </td>
                     </tr>

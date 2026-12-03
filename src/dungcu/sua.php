@@ -1,22 +1,20 @@
 <?php
-if (session_status() === PHP_SESSION_NONE) {
-    session_start();
-}
+session_start();
+require_once '../config/db.php';
+
 if (!isset($_SESSION['ma_nd'])) {
     header("Location: ../auth/login.php");
     exit();
 }
 if (!in_array($_SESSION['vai_tro'] ?? '', ['admin', 'thukho'], true)) {
-    header("Location: index.php?msg=" . urlencode("Bạn không có quyền thực hiện thao tác này.") . "&type=danger");
+    header("Location: index.php?msg=" . urlencode("Bạn không có quyền sửa dụng cụ.") . "&type=danger");
     exit();
 }
-?>
-require_once '../config/db.php';
 
 $ma_dc = (int)($_GET['ma_dc'] ?? $_POST['ma_dc'] ?? 0);
 if ($ma_dc <= 0) {
     header("Location: index.php?msg=" . urlencode("Mã dụng cụ không hợp lệ.") . "&type=danger");
-    exit;
+    exit();
 }
 
 $stmt = mysqli_prepare($conn, "SELECT * FROM dung_cu WHERE ma_dc = ?");
@@ -27,7 +25,7 @@ mysqli_stmt_close($stmt);
 
 if (!$item) {
     header("Location: index.php?msg=" . urlencode("Không tìm thấy dụng cụ.") . "&type=danger");
-    exit;
+    exit();
 }
 
 $loi = '';
@@ -45,6 +43,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $so_luong_kha_dung_moi = max(0, min($so_luong_tong_moi, (int)$item['so_luong_kha_dung'] + $chenh_lech));
     $tinh_trang = trim($_POST['tinh_trang'] ?? 'Tốt');
     $hinh_anh = $item['hinh_anh'];
+
+    if (!in_array($tinh_trang, ['Tốt', 'Hư hỏng', 'Bảo trì'], true)) {
+        $tinh_trang = 'Tốt';
+    }
 
     if ($ten_dc === '' || $loai_dc === '' || $don_vi_tinh === '') {
         $loi = 'Vui lòng nhập đầy đủ Tên dụng cụ, Loại dụng cụ và Đơn vị tính.';
@@ -78,7 +80,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (mysqli_stmt_execute($stmt)) {
             mysqli_stmt_close($stmt);
             header("Location: index.php?msg=" . urlencode("Cập nhật dụng cụ thành công!") . "&type=success");
-            exit;
+            exit();
         }
         $loi = 'Lỗi cập nhật: ' . mysqli_error($conn);
         mysqli_stmt_close($stmt);
@@ -119,7 +121,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             background: var(--page-bg);
             color: var(--text-main);
         }
-        .app-layout { display: flex; min-height: 100vh; }
+        .app-layout { display: flex; min-height: 100vh; width: 100%; }
         .sidebar {
             width: 248px;
             flex-shrink: 0;
@@ -266,10 +268,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             <div class="nav-section-label">KHÔNG GIAN QUẢN TRỊ</div>
             <ul class="nav-list">
                 <li class="nav-item"><a href="../auth/dashboard.php"><span>⊞</span><span>Trang chủ</span></a></li>
-                <li class="nav-item"><a href="../auth/index.php"><span>👥</span><span>Quản lý tài khoản</span></a></li>
+                <?php if (($_SESSION['vai_tro'] ?? '') === 'admin'): ?>
+                    <li class="nav-item"><a href="../auth/index.php"><span>👥</span><span>Quản lý tài khoản</span></a></li>
+                <?php endif; ?>
                 <li class="nav-item"><a href="index.php" class="active"><span>📦</span><span>Quản lý kho</span></a></li>
                 <li class="nav-item"><a href="../muontra/index.php"><span>✓</span><span>Duyệt phiếu</span></a></li>
-                <li class="nav-item"><a href="../muontra/bangiao.php"><span>⚠</span><span>Quản lý bàn giao/vi phạm</span></a></li>
+                <li class="nav-item"><a href="../muontra/index.php?trang_thai=Quá+hạn"><span>⚠</span><span>Quản lý bàn giao/vi phạm</span></a></li>
             </ul>
         </div>
         <div class="sidebar-bottom">
@@ -297,7 +301,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 <p class="sub">Chỉnh sửa thông tin, tổng số lượng và tình trạng dụng cụ trong kho.</p>
 
                 <?php if ($loi !== ''): ?>
-                    <div class="alert-danger"><?= htmlspecialchars($loi) ?></div>
+                    <div class="alert-danger"><?= htmlspecialchars($loi, ENT_QUOTES, 'UTF-8') ?></div>
                 <?php endif; ?>
 
                 <form method="POST" action="sua.php?ma_dc=<?= (int)$item['ma_dc'] ?>" enctype="multipart/form-data">
@@ -305,15 +309,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     <div class="form-grid">
                         <div class="form-group">
                             <label>Tên dụng cụ *</label>
-                            <input type="text" name="ten_dc" class="control" required value="<?= htmlspecialchars($item['ten_dc']) ?>">
+                            <input type="text" name="ten_dc" class="control" required value="<?= htmlspecialchars($item['ten_dc'], ENT_QUOTES, 'UTF-8') ?>">
                         </div>
                         <div class="form-group">
                             <label>Loại dụng cụ *</label>
-                            <input type="text" name="loai_dc" class="control" required value="<?= htmlspecialchars($item['loai_dc']) ?>">
+                            <input type="text" name="loai_dc" class="control" required value="<?= htmlspecialchars($item['loai_dc'], ENT_QUOTES, 'UTF-8') ?>">
                         </div>
                         <div class="form-group">
                             <label>Đơn vị tính *</label>
-                            <input type="text" name="don_vi_tinh" class="control" required value="<?= htmlspecialchars($item['don_vi_tinh']) ?>">
+                            <input type="text" name="don_vi_tinh" class="control" required value="<?= htmlspecialchars($item['don_vi_tinh'], ENT_QUOTES, 'UTF-8') ?>">
                         </div>
                         <div class="form-group">
                             <label>Tình trạng</label>
@@ -329,7 +333,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             <input type="number" name="so_luong_tong" class="control" min="0" required value="<?= (int)$item['so_luong_tong'] ?>">
                         </div>
                         <div class="form-group">
-                            <label>Đổi hình ảnh (hiện tại: <?= $item['hinh_anh'] ? htmlspecialchars($item['hinh_anh']) : 'Chưa có' ?>)</label>
+                            <label>Đổi hình ảnh (hiện tại: <?= $item['hinh_anh'] ? htmlspecialchars($item['hinh_anh'], ENT_QUOTES, 'UTF-8') : 'Chưa có' ?>)</label>
                             <input type="file" name="hinh_anh" class="control" accept="image/*">
                         </div>
                     </div>

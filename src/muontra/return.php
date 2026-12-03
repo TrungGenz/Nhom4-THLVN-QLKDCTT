@@ -1,4 +1,15 @@
 <?php
+if (session_status() === PHP_SESSION_NONE) {
+    session_start();
+}
+if (!isset($_SESSION['ma_nd'])) {
+    header("Location: ../auth/login.php");
+    exit();
+}
+if (($_SESSION['vai_tro'] ?? '') !== 'admin') {
+    header("Location: index.php?msg=" . urlencode("Chỉ Quản trị viên (Admin) mới có quyền thực hiện thao tác này!") . "&type=danger");
+    exit();
+}
 require_once '../config/db.php';
 
 $ma_pm = (int)($_GET['id'] ?? $_POST['id'] ?? 0);

@@ -1,71 +1,140 @@
 <?php
-if (session_status() === PHP_SESSION_NONE) {
-    session_start();
-}
+session_start();
+require_once '../config/db.php';
+
 if (!isset($_SESSION['ma_nd'])) {
     header("Location: ../auth/login.php");
     exit();
 }
-$is_quan_ly = in_array($_SESSION['vai_tro'] ?? '', ['admin', 'thukho'], true);
+if (!empty($_SESSION['bat_buoc_doi_mk'])) {
+    header("Location: ../auth/doi_mat_khau.php");
+    exit();
+}
 
-require_once '../config/db.php';
+$ho_ten = $_SESSION['ho_ten'] ?? 'Người dùng';
+$vai_tro = $_SESSION['vai_tro'] ?? 'nguoimuon';
+$is_quan_ly = in_array($vai_tro, ['admin', 'thukho'], true);
 
-$thong_bao =$_GET['msg'] ?? '';
-$loai_thong_bao =$_GET['type'] ?? 'success';
+$ten_vai_tro = match ($vai_tro) {
+    'admin' => 'Quản trị viên',
+    'thukho' => 'Thủ kho / Giảng viên',
+    default => 'Sinh viên',
+};
+
+$words = preg_split('/\s+/', trim($ho_ten));
+if (count($words) >= 2) {
+    $initials = mb_strtoupper(mb_substr($words[count($words) - 2], 0, 1) . mb_substr($words[count($words) - 1], 0, 1));
+} else {
+    $initials = mb_strtoupper(mb_substr($ho_ten, 0, 2));
+}
+
+$thong_bao = $_GET['msg'] ?? '';
+$loai_thong_bao = $_GET['type'] ?? 'success';
 
 $keyword = trim($_GET['q'] ?? '');
 $loai_loc = trim($_GET['loai_dc'] ?? '');
+
+// Số loại dụng cụ tối đa trên 1 trang (đầy 5 loại sẽ tự đẩy sang trang 2, 3, 4...)
+$limit = 5;
+$page = max(1, (int)($_GET['page'] ?? 1));
 
 $ds_loai = [];
 $res_loai = mysqli_query($conn, "SELECT DISTINCT loai_dc FROM dung_cu WHERE loai_dc <> '' ORDER BY loai_dc ASC");
 if ($res_loai) {
     while ($r = mysqli_fetch_assoc($res_loai)) {
-        $ds_loai[] =$r['loai_dc'];
+        $ds_loai[] = $r['loai_dc'];
     }
 }
 
-$sql = "SELECT * FROM dung_cu WHERE 1=1";
-$params = [];$types = "";
+// Điều kiện lọc dùng chung
+$where_sql = " WHERE 1=1";
+$params = [];
+$types = "";
 
-if ($keyword !== '') {$sql .= " AND ten_dc LIKE ?";
-    $params[] = '%' . $keyword . '%';$types .= "s";
-}
-
-if ($loai_loc !== '') {$sql .= " AND loai_dc = ?";
-    $params[] =$loai_loc;
+if ($keyword !== '') {
+    $where_sql .= " AND ten_dc LIKE ?";
+    $params[] = '%' . $keyword . '%';
     $types .= "s";
 }
 
-$sql .= " ORDER BY ma_dc ASC";
-$stmt = mysqli_prepare($conn,$sql);
-if (!empty($params)) {
-    mysqli_stmt_bind_param($stmt, $types, ...$params);
+if ($loai_loc !== '') {
+    $where_sql .= " AND loai_dc = ?";
+    $params[] = $loai_loc;
+    $types .= "s";
 }
+
+// 1. Đếm tổng số loại dụng cụ & tổng số lượng toàn kho theo bộ lọc
+$sql_count = "SELECT 
+                COUNT(*) AS tong_loai,
+                COALESCE(SUM(so_luong_tong), 0) AS tong_tat_ca,
+                COALESCE(SUM(so_luong_kha_dung), 0) AS tong_kha_dung
+              FROM dung_cu" . $where_sql;
+$stmt_count = mysqli_prepare($conn, $sql_count);
+if (!empty($params)) {
+    mysqli_stmt_bind_param($stmt_count, $types, ...$params);
+}
+mysqli_stmt_execute($stmt_count);
+$row_count = mysqli_fetch_assoc(mysqli_stmt_get_result($stmt_count));
+mysqli_stmt_close($stmt_count);
+
+$tong_loai = (int)($row_count['tong_loai'] ?? 0);
+$tong_tat_ca = (int)($row_count['tong_tat_ca'] ?? 0);
+$tong_kha_dung = (int)($row_count['tong_kha_dung'] ?? 0);
+
+$tong_trang = max(1, (int)ceil($tong_loai / $limit));
+if ($page > $tong_trang) {
+    $page = $tong_trang;
+}
+$offset = ($page - 1) * $limit;
+
+// 2. Lấy danh sách dụng cụ của trang hiện tại
+$sql = "SELECT * FROM dung_cu" . $where_sql . " ORDER BY ma_dc ASC LIMIT ? OFFSET ?";
+$params_page = $params;
+$params_page[] = $limit;
+$params_page[] = $offset;
+$types_page = $types . "ii";
+
+$stmt = mysqli_prepare($conn, $sql);
+mysqli_stmt_bind_param($stmt, $types_page, ...$params_page);
 mysqli_stmt_execute($stmt);
 $result = mysqli_stmt_get_result($stmt);
 
-$items = [];$tong_tat_ca = 0;
-$tong_kha_dung = 0;
-while ($row = mysqli_fetch_assoc($result)) {$tong_sl = (int)$row['so_luong_tong'];$kha_dung = (int)$row['so_luong_kha_dung'];$dang_muon = max(0, $tong_sl -$kha_dung);
+$items = [];
+while ($row = mysqli_fetch_assoc($result)) {
+    $tong_sl = (int)$row['so_luong_tong'];
+    $kha_dung = (int)$row['so_luong_kha_dung'];
+    $dang_muon = max(0, $tong_sl - $kha_dung);
 
-    $row['dang_muon_hien_thi'] =$dang_muon;
+    $row['dang_muon_hien_thi'] = $dang_muon;
     $row['duoc_giu_hien_thi'] = 0;
     $row['khong_cho_muon_hien_thi'] = 0;
 
-    $items[] =$row;
-    $tong_tat_ca +=$tong_sl;
-    $tong_kha_dung +=$kha_dung;
+    $items[] = $row;
 }
 mysqli_stmt_close($stmt);
 
-$so_luong_loai_hien_thi = count($items);
+$so_luong_hien_thi = count($items);
+$tu_muc = $tong_loai > 0 ? ($offset + 1) : 0;
+$den_muc = min($offset + $so_luong_hien_thi, $tong_loai);
+
+// Hàm tạo link chuyển trang giữ nguyên bộ lọc tìm kiếm
+$tao_link_trang = function (int $trang_dich) use ($loai_loc, $keyword): string {
+    $query = ['page' => $trang_dich];
+    if ($loai_loc !== '') {
+        $query['loai_dc'] = $loai_loc;
+    }
+    if ($keyword !== '') {
+        $query['q'] = $keyword;
+    }
+    return 'index.php?' . http_build_query($query);
+};
 ?>
 <!DOCTYPE html>
 <html lang="vi">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Quản lý kho - Hệ thống Quản lý Kho dụng cụ Thể thao</title>
+    <title><?= $is_quan_ly ? 'Quản lý kho' : 'Tra cứu dụng cụ' ?> - Hệ thống Quản lý Kho dụng cụ Thể thao</title>
     <link rel="stylesheet" href="../assets/css/style.css">
     <style>
         :root {
@@ -82,7 +151,6 @@ $so_luong_loai_hien_thi = count($items);
             --text-muted: #64748b;
             --green: #16a34a;
             --green-soft: #dcfce7;
-            --blue-soft: #dbeafe;
             --amber: #d97706;
             --amber-soft: #fef3c7;
             --red: #ef4444;
@@ -95,7 +163,7 @@ $so_luong_loai_hien_thi = count($items);
             background: var(--page-bg);
             color: var(--text-main);
         }
-        .app-layout { display: flex; min-height: 100vh; }
+        .app-layout { display: flex; min-height: 100vh; width: 100%; }
         .sidebar {
             width: 248px;
             flex-shrink: 0;
@@ -169,7 +237,14 @@ $so_luong_loai_hien_thi = count($items);
         }
         .warehouse-status-card .w-title { font-size: 13px; font-weight: 600; margin-bottom: 4px; }
         .warehouse-status-card .w-sub { font-size: 12px; color: #4ade80; }
-        .user-box { display: flex; align-items: center; gap: 10px; padding-top: 4px; }
+        .user-box {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            padding-top: 4px;
+        }
+        .user-box-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
         .avatar-circle {
             width: 34px;
             height: 34px;
@@ -181,9 +256,24 @@ $so_luong_loai_hien_thi = count($items);
             justify-content: center;
             font-size: 12px;
             font-weight: 700;
+            flex-shrink: 0;
         }
-        .user-meta .u-name { font-size: 13px; font-weight: 600; }
+        .user-meta .u-name {
+            font-size: 13px;
+            font-weight: 600;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
         .user-meta .u-role { font-size: 11px; color: #94a3b8; }
+        .logout-link {
+            color: #94a3b8;
+            text-decoration: none;
+            font-size: 16px;
+            padding: 6px 8px;
+            border-radius: 6px;
+        }
+        .logout-link:hover { color: #fff; background: rgba(255, 255, 255, 0.1); }
         .main-wrapper { flex: 1; display: flex; flex-direction: column; min-width: 0; }
         .topbar {
             height: 60px;
@@ -330,7 +420,6 @@ $so_luong_loai_hien_thi = count($items);
             font-size: 12px;
             font-weight: 600;
         }
-        .status-moi { background: var(--blue-soft); color: var(--primary-dark); }
         .status-tot { background: var(--green-soft); color: var(--green); }
         .status-baotri { background: var(--amber-soft); color: var(--amber); }
         .status-huhong { background: var(--red-soft); color: var(--red); }
@@ -364,21 +453,36 @@ $so_luong_loai_hien_thi = count($items);
             color: var(--text-muted);
         }
         .pager { display: inline-flex; align-items: center; gap: 6px; }
-        .pager span {
-            min-width: 28px;
-            height: 28px;
-            border-radius: 6px;
+        .pager a, .pager span {
+            min-width: 30px;
+            height: 30px;
+            padding: 0 8px;
+            border-radius: 7px;
             border: 1px solid var(--border);
             display: inline-flex;
             align-items: center;
             justify-content: center;
-            font-size: 12px;
+            font-size: 13px;
+            text-decoration: none;
+            color: var(--text-main);
+            background: #fff;
+            transition: all 0.15s ease;
+        }
+        .pager a:hover {
+            background: var(--primary-soft);
+            border-color: var(--primary);
+            color: var(--primary-dark);
         }
         .pager .active-page {
             background: var(--primary);
             color: #fff;
             border-color: var(--primary);
             font-weight: 600;
+        }
+        .pager .disabled {
+            color: #cbd5e1;
+            background: #f8fafc;
+            cursor: not-allowed;
         }
         .formula-note {
             margin-top: 12px;
@@ -400,27 +504,55 @@ $so_luong_loai_hien_thi = count($items);
                 <div class="brand-logo">⚡</div>
                 <div class="brand-title">Hệ thống Quản lý Kho dụng cụ Thể thao</div>
             </div>
-            <div class="nav-section-label">KHÔNG GIAN QUẢN TRỊ</div>
+            <div class="nav-section-label">
+                <?= $is_quan_ly ? 'KHÔNG GIAN QUẢN TRỊ' : 'KHÔNG GIAN SINH VIÊN' ?>
+            </div>
             <ul class="nav-list">
+                <li class="nav-item">
+                    <a href="../auth/dashboard.php"><span>⊞</span><span>Trang chủ</span></a>
+                </li>
 
-                <li class="nav-item"><a href="../auth/dashboard.php"><span>⊞</span><span>Trang chủ</span></a></li>
-                <li class="nav-item"><a href="../auth/index.php"><span>👥</span><span>Quản lý tài khoản</span></a></li>
-                <li class="nav-item"><a href="index.php" class="active"><span>📦</span><span>Quản lý kho</span></a></li>
-                <li class="nav-item"><a href="../muontra/index.php"><span>✓</span><span>Duyệt phiếu</span></a></li>
-                <li class="nav-item"><a href="../muontra/bangiao.php"><span>⚠</span><span>Quản lý bàn giao/vi phạm</span></a></li>
+                <?php if ($vai_tro === 'admin'): ?>
+                    <li class="nav-item">
+                        <a href="../auth/index.php"><span>👥</span><span>Quản lý tài khoản</span></a>
+                    </li>
+                <?php endif; ?>
+
+                <?php if ($is_quan_ly): ?>
+                    <li class="nav-item">
+                        <a href="index.php" class="active"><span>📦</span><span>Quản lý kho</span></a>
+                    </li>
+                    <li class="nav-item">
+                        <a href="../muontra/index.php"><span>✓</span><span>Duyệt phiếu</span></a>
+                    </li>
+                    <li class="nav-item">
+                        <a href="../muontra/index.php?trang_thai=Quá+hạn"><span>⚠</span><span>Quản lý bàn giao/vi phạm</span></a>
+                    </li>
+                <?php else: ?>
+                    <li class="nav-item">
+                        <a href="index.php" class="active"><span>🏀</span><span>Tra cứu dụng cụ</span></a>
+                    </li>
+                    <li class="nav-item">
+                        <a href="../muontra/index.php"><span>📄</span><span>Phiếu mượn của tôi</span></a>
+                    </li>
+                <?php endif; ?>
             </ul>
         </div>
+
         <div class="sidebar-bottom">
             <div class="warehouse-status-card">
                 <div class="w-title">Kho dụng cụ thể thao</div>
                 <div class="w-sub">● Hệ thống đang hoạt động</div>
             </div>
             <div class="user-box">
-                <div class="avatar-circle">QT</div>
-                <div class="user-meta">
-                    <div class="u-name">Quản trị viên</div>
-                    <div class="u-role">Quản lý kho</div>
+                <div class="user-box-left">
+                    <div class="avatar-circle"><?= htmlspecialchars($initials, ENT_QUOTES, 'UTF-8') ?></div>
+                    <div class="user-meta">
+                        <div class="u-name"><?= htmlspecialchars($ho_ten, ENT_QUOTES, 'UTF-8') ?></div>
+                        <div class="u-role"><?= $ten_vai_tro ?></div>
+                    </div>
                 </div>
+                <a href="../auth/logout.php" class="logout-link" title="Đăng xuất">⎋</a>
             </div>
         </div>
     </aside>
@@ -430,27 +562,29 @@ $so_luong_loai_hien_thi = count($items);
             <div class="breadcrumb">
                 <span>🏠</span>
                 <span>/</span>
-                <strong>Quản lý kho</strong>
+                <strong><?= $is_quan_ly ? 'Quản lý kho' : 'Tra cứu dụng cụ' ?></strong>
             </div>
             <div class="topbar-right">
                 <span>🔔</span>
                 <div class="topbar-user">
-                    <div class="name">Chào mừng Quản trị viên</div>
-                    <div class="role">Quản trị viên</div>
+                    <div class="name">Chào mừng <?= htmlspecialchars($ho_ten, ENT_QUOTES, 'UTF-8') ?></div>
+                    <div class="role"><?= $ten_vai_tro ?></div>
                 </div>
-                <div class="avatar-circle" style="background:#dbeafe;color:#1d4ed8;">QT</div>
+                <div class="avatar-circle" style="background:#dbeafe;color:#1d4ed8;">
+                    <?= htmlspecialchars($initials, ENT_QUOTES, 'UTF-8') ?>
+                </div>
             </div>
         </header>
 
         <main class="content-area">
             <div class="hero-header">
-                <h1>Hệ thống Quản lý Kho dụng cụ Thể thao</h1>
-                <p>Quản lý danh mục, theo dõi số lượng và tình trạng dụng cụ trong kho.</p>
+                <h1><?= $is_quan_ly ? 'Hệ thống Quản lý Kho dụng cụ Thể thao' : 'Tra cứu dụng cụ thể thao' ?></h1>
+                <p><?= $is_quan_ly ? 'Quản lý danh mục, theo dõi số lượng và tình trạng dụng cụ trong kho.' : 'Xem danh sách dụng cụ và số lượng khả dụng trong kho.' ?></p>
             </div>
 
             <?php if ($thong_bao !== ''): ?>
                 <div class="alert alert-<?= $loai_thong_bao === 'danger' ? 'danger' : 'success' ?>">
-                    <?= htmlspecialchars($thong_bao) ?>
+                    <?= htmlspecialchars($thong_bao, ENT_QUOTES, 'UTF-8') ?>
                 </div>
             <?php endif; ?>
 
@@ -458,24 +592,22 @@ $so_luong_loai_hien_thi = count($items);
                 <form method="GET" action="index.php" class="filter-controls">
                     <select name="loai_dc" class="select-sport" onchange="this.form.submit()">
                         <option value="">Chọn nhóm môn thể thao</option>
-                        <?php foreach ($ds_loai as$loai): ?>
-                            <option value="<?= htmlspecialchars($loai) ?>" <?= $loai_loc ===$loai ? 'selected' : '' ?>>
-                                <?= htmlspecialchars($loai) ?>
+                        <?php foreach ($ds_loai as $loai): ?>
+                            <option value="<?= htmlspecialchars($loai, ENT_QUOTES, 'UTF-8') ?>" <?= $loai_loc === $loai ? 'selected' : '' ?>>
+                                <?= htmlspecialchars($loai, ENT_QUOTES, 'UTF-8') ?>
                             </option>
                         <?php endforeach; ?>
                     </select>
-                    <input type="text" name="q" class="input-search" placeholder="Tìm tên dụng cụ..." value="<?= htmlspecialchars($keyword) ?>">
+                    <input type="text" name="q" class="input-search" placeholder="Tìm tên dụng cụ..." value="<?= htmlspecialchars($keyword, ENT_QUOTES, 'UTF-8') ?>">
                     <button type="submit" class="btn-reset" style="cursor:pointer;background:#fff;">Tìm kiếm</button>
-                    <?php if ($keyword !== '' ||$loai_loc !== ''): ?>
+                    <?php if ($keyword !== '' or $loai_loc !== ''): ?>
                         <a href="index.php" class="btn-reset">Đặt lại</a>
                     <?php endif; ?>
                 </form>
+
                 <?php if ($is_quan_ly): ?>
-
-                <a href="them.php" class="btn-add">+ Thêm dụng cụ</a>
+                    <a href="them.php" class="btn-add">+ Thêm dụng cụ</a>
                 <?php endif; ?>
-                
-
             </div>
 
             <section class="panel-card">
@@ -483,9 +615,9 @@ $so_luong_loai_hien_thi = count($items);
                     <div>
                         <div class="panel-title-row">
                             <h2>Chi tiết Kho thiết bị</h2>
-                            <span class="pill-count"><?= $so_luong_loai_hien_thi ?> loại dụng cụ</span>
+                            <span class="pill-count"><?= $tong_loai ?> loại dụng cụ</span>
                         </div>
-                        <p class="panel-sub">Danh sách dụng cụ và số lượng hiện có trong kho.</p>
+                        <p class="panel-sub">Danh sách dụng cụ và số lượng hiện có trong kho (Trang <?= $page ?>/<?= $tong_trang ?>).</p>
                     </div>
                     <div class="summary-stats">
                         <span><?= $tong_tat_ca ?> dụng cụ</span>
@@ -507,36 +639,38 @@ $so_luong_loai_hien_thi = count($items);
                                 <th class="num">Không thể cho mượn</th>
                                 <th class="num">Khả dụng</th>
                                 <th class="num">Tình trạng</th>
-                                <th class="num">Hành động</th>
+                                <?php if ($is_quan_ly): ?>
+                                    <th class="num">Hành động</th>
+                                <?php endif; ?>
                             </tr>
                         </thead>
                         <tbody>
-                            <?php if ($so_luong_loai_hien_thi > 0): ?>
-                                <?php foreach ($items as$row): ?>
+                            <?php if ($so_luong_hien_thi > 0): ?>
+                                <?php foreach ($items as $row): ?>
                                     <?php
-                                    $ma_code = 'DC' . str_pad((string)(int)$row['ma_dc'], 3, '0', STR_PAD_LEFT);$tt = $row['tinh_trang'];$pillClass = 'status-tot';
-                                    if ($tt === 'Mới') {
-                                        $pillClass = 'status-moi';
-                                    } elseif ($tt === 'Bảo trì') {
+                                    $ma_code = 'DC' . str_pad((string)(int)$row['ma_dc'], 3, '0', STR_PAD_LEFT);
+                                    $tt = $row['tinh_trang'];
+                                    $pillClass = 'status-tot';
+                                    if ($tt === 'Bảo trì') {
                                         $pillClass = 'status-baotri';
                                     } elseif ($tt === 'Hư hỏng') {
                                         $pillClass = 'status-huhong';
                                     }
                                     ?>
                                     <tr>
-                                        <td class="code-text"><?= htmlspecialchars($ma_code) ?></td>
+                                        <td class="code-text"><?= htmlspecialchars($ma_code, ENT_QUOTES, 'UTF-8') ?></td>
                                         <td>
                                             <div class="thumb-box">
                                                 <?php if (!empty($row['hinh_anh'])): ?>
-                                                    <img src="../assets/images/<?= htmlspecialchars(basename($row['hinh_anh'])) ?>" alt="<?= htmlspecialchars($row['ten_dc']) ?>">
+                                                    <img src="../assets/images/<?= htmlspecialchars(basename($row['hinh_anh']), ENT_QUOTES, 'UTF-8') ?>" alt="<?= htmlspecialchars($row['ten_dc'], ENT_QUOTES, 'UTF-8') ?>">
                                                 <?php else: ?>
                                                     🖼
                                                 <?php endif; ?>
                                             </div>
                                         </td>
                                         <td>
-                                            <div class="item-name"><?= htmlspecialchars($row['ten_dc']) ?></div>
-                                            <div class="item-meta"><?= htmlspecialchars($row['loai_dc']) ?> · Đơn vị: <?= htmlspecialchars($row['don_vi_tinh']) ?></div>
+                                            <div class="item-name"><?= htmlspecialchars($row['ten_dc'], ENT_QUOTES, 'UTF-8') ?></div>
+                                            <div class="item-meta"><?= htmlspecialchars($row['loai_dc'], ENT_QUOTES, 'UTF-8') ?> · Đơn vị: <?= htmlspecialchars($row['don_vi_tinh'], ENT_QUOTES, 'UTF-8') ?></div>
                                         </td>
                                         <td class="num val-total"><?= (int)$row['so_luong_tong'] ?></td>
                                         <td class="num val-muted"><?= (int)$row['dang_muon_hien_thi'] ?></td>
@@ -544,24 +678,24 @@ $so_luong_loai_hien_thi = count($items);
                                         <td class="num val-muted"><?= (int)$row['khong_cho_muon_hien_thi'] ?></td>
                                         <td class="num val-avail"><?= (int)$row['so_luong_kha_dung'] ?></td>
                                         <td class="num">
-                                            <span class="status-pill <?= $pillClass ?>">• <?= htmlspecialchars($tt) ?></span>
+                                            <span class="status-pill <?= $pillClass ?>">• <?= htmlspecialchars($tt, ENT_QUOTES, 'UTF-8') ?></span>
                                         </td>
-                                        <td class="num">
-                                            <div class="row-actions">
-                                                <?php if ($is_quan_ly): ?>
-                                                <a href="sua.php?ma_dc=<?= (int)$row['ma_dc'] ?>" class="icon-btn icon-edit" title="Sửa dụng cụ">✎</a>
-                                                <form method="POST" action="xoa.php" style="display:inline;" onsubmit="return confirm('Xóa dụng cụ này?');">
-                                                    <input type="hidden" name="ma_dc" value="<?= (int)$row['ma_dc'] ?>">
-                                                    <button type="submit" class="icon-btn icon-del" title="Xóa dụng cụ">🗑</button>
-                                                </form>
-                                                <?php endif; ?>
-                                            </div>
-                                        </td>
+                                        <?php if ($is_quan_ly): ?>
+                                            <td class="num">
+                                                <div class="row-actions">
+                                                    <a href="sua.php?ma_dc=<?= (int)$row['ma_dc'] ?>" class="icon-btn icon-edit" title="Sửa dụng cụ">✎</a>
+                                                    <form method="POST" action="xoa.php" style="display:inline;" onsubmit="return confirm('Xóa dụng cụ này?');">
+                                                        <input type="hidden" name="ma_dc" value="<?= (int)$row['ma_dc'] ?>">
+                                                        <button type="submit" class="icon-btn icon-del" title="Xóa dụng cụ">🗑</button>
+                                                    </form>
+                                                </div>
+                                            </td>
+                                        <?php endif; ?>
                                     </tr>
                                 <?php endforeach; ?>
                             <?php else: ?>
                                 <tr>
-                                    <td colspan="10" style="text-align:center;color:var(--text-muted);padding:28px;">
+                                    <td colspan="<?= $is_quan_ly ? 10 : 9 ?>" style="text-align:center;color:var(--text-muted);padding:28px;">
                                         Chưa có dụng cụ nào khớp với bộ lọc hiện tại.
                                     </td>
                                 </tr>
@@ -571,18 +705,41 @@ $so_luong_loai_hien_thi = count($items);
                 </div>
 
                 <div class="panel-footer">
-                    <span>Hiển thị 1–<?= $so_luong_loai_hien_thi ?> trong tổng số <?= $so_luong_loai_hien_thi ?> loại dụng cụ</span>
+                    <span>Hiển thị <?= $tu_muc ?>–<?= $den_muc ?> trong tổng số <?= $tong_loai ?> loại dụng cụ</span>
                     <div class="pager">
-                        <span>‹</span>
-                        <span class="active-page">1</span>
-                        <span>›</span>
+                        <?php if ($page > 1): ?>
+                            <a href="<?= htmlspecialchars($tao_link_trang($page - 1), ENT_QUOTES, 'UTF-8') ?>" title="Trang trước">‹</a>
+                        <?php else: ?>
+                            <span class="disabled">‹</span>
+                        <?php endif; ?>
+
+                        <?php
+                        $bat_dau = max(1, $page - 2);
+                        $ket_thuc = min($tong_trang, max(5, $page + 2));
+                        if ($ket_thuc - $bat_dau < 4) {
+                            $bat_dau = max(1, $ket_thuc - 4);
+                        }
+                        for ($p = $bat_dau; $p <= $ket_thuc; $p++):
+                        ?>
+                            <?php if ($p === $page): ?>
+                                <span class="active-page"><?= $p ?></span>
+                            <?php else: ?>
+                                <a href="<?= htmlspecialchars($tao_link_trang($p), ENT_QUOTES, 'UTF-8') ?>"><?= $p ?></a>
+                            <?php endif; ?>
+                        <?php endfor; ?>
+
+                        <?php if ($page < $tong_trang): ?>
+                            <a href="<?= htmlspecialchars($tao_link_trang($page + 1), ENT_QUOTES, 'UTF-8') ?>" title="Trang sau">›</a>
+                        <?php else: ?>
+                            <span class="disabled">›</span>
+                        <?php endif; ?>
                     </div>
                 </div>
             </section>
 
             <div class="formula-note">
                 <span>ⓘ Số lượng khả dụng = Tổng số lượng − Đang mượn − Được giữ − Không thể cho mượn.</span>
-                <span>Hệ thống Quản lý Kho dụng cụ Thể thao · Quản lý kho</span>
+                <span>Hệ thống Quản lý Kho dụng cụ Thể thao · <?= $is_quan_ly ? 'Quản lý kho' : 'Tra cứu dụng cụ' ?></span>
             </div>
         </main>
     </div>
