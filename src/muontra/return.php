@@ -1,16 +1,16 @@
 <?php
-if (session_status() === PHP_SESSION_NONE) {
-    session_start();
-}
+session_start();
+date_default_timezone_set('Asia/Ho_Chi_Minh');
+require_once '../config/db.php';
+
 if (!isset($_SESSION['ma_nd'])) {
     header("Location: ../auth/login.php");
     exit();
 }
-if (($_SESSION['vai_tro'] ?? '') !== 'admin') {
-    header("Location: index.php?msg=" . urlencode("Chỉ Quản trị viên (Admin) mới có quyền thực hiện thao tác này!") . "&type=danger");
+if (!in_array($_SESSION['vai_tro'] ?? '', ['admin', 'thukho'], true)) {
+    header("Location: index.php?msg=" . urlencode("Bạn không có quyền nhận trả thiết bị!") . "&type=danger");
     exit();
 }
-require_once '../config/db.php';
 
 $ma_pm = (int)($_GET['id'] ?? $_POST['id'] ?? 0);
 $loi = '';
@@ -21,7 +21,7 @@ if ($ma_pm <= 0) {
     $loi = 'Mã phiếu mượn không hợp lệ.';
 } else {
     $stmt = $conn->prepare("
-        SELECT pm.ma_pm, pm.ngay_muon, pm.han_tra, pm.ngay_tra_thuc_te, pm.trang_thai, pm.ghi_chu, nd.ho_ten, nd.ten_dang_nhap
+        SELECT pm.ma_pm, pm.ma_nd, pm.ngay_muon, pm.han_tra, pm.trang_thai, pm.ghi_chu, nd.ho_ten, nd.ten_dang_nhap
         FROM phieu_muon pm
         JOIN nguoi_dung nd ON pm.ma_nd = nd.ma_nd
         WHERE pm.ma_pm = ?
@@ -29,12 +29,13 @@ if ($ma_pm <= 0) {
     $stmt->bind_param("i", $ma_pm);
     $stmt->execute();
     $phieu = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
 
     if (!$phieu) {
-        $loi = 'Không tìm thấy phiếu mượn #' . $ma_pm . '.';
+        $loi = "Không tìm thấy phiếu mượn #$ma_pm.";
     } else {
         $stmt_ct = $conn->prepare("
-            SELECT ct.ma_ct, ct.ma_dc, ct.so_luong_muon, ct.tinh_trang_khi_tra, dc.ten_dc, dc.don_vi_tinh, dc.so_luong_kha_dung
+            SELECT ct.ma_ct, ct.ma_dc, ct.so_luong_muon, dc.ten_dc, dc.don_vi_tinh
             FROM chi_tiet_muon ct
             JOIN dung_cu dc ON ct.ma_dc = dc.ma_dc
             WHERE ct.ma_pm = ?
@@ -42,149 +43,181 @@ if ($ma_pm <= 0) {
         $stmt_ct->bind_param("i", $ma_pm);
         $stmt_ct->execute();
         $chi_tiet = $stmt_ct->get_result()->fetch_all(MYSQLI_ASSOC);
+        $stmt_ct->close();
     }
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && $phieu && $loi === '') {
-    $ngay_tra_raw = trim($_POST['ngay_tra_thuc_te'] ?? '');
-    $tinh_trang_arr = $_POST['tinh_trang_khi_tra'] ?? [];
-    $sl_hoan_kho_arr = $_POST['so_luong_hoan_kho'] ?? [];
-
     if (!in_array($phieu['trang_thai'], ['Đang mượn', 'Quá hạn'], true)) {
-        $loi = 'Chỉ có thể xác nhận trả cho phiếu đang ở trạng thái Đang mượn hoặc Quá hạn.';
-    } elseif (empty($ngay_tra_raw)) {
-        $loi = 'Vui lòng chọn ngày trả thực tế.';
+        $loi = 'Chỉ có thể nhận trả phiếu đang ở trạng thái Đang mượn hoặc Quá hạn.';
     } else {
-        $ngay_tra_sql = str_replace('T', ' ', $ngay_tra_raw);
-        if (strlen($ngay_tra_sql) === 16) {
-            $ngay_tra_sql .= ':00';
+        $sl_dat_post  = $_POST['so_luong_dat'] ?? [];
+        $sl_hong_post = $_POST['so_luong_hong'] ?? [];
+
+        $tong_muon_phieu = 0;
+        $tong_kiem_dem   = 0;
+        $tong_hong_all   = 0;
+        $vi_pham_lines   = [];
+        $parsed_items    = [];
+
+        foreach ($chi_tiet as $ct) {
+            $ma_ct   = (int)$ct['ma_ct'];
+            $sl_muon = (int)$ct['so_luong_muon'];
+            $sl_dat  = (int)($sl_dat_post[$ma_ct] ?? 0);
+            $sl_hong = (int)($sl_hong_post[$ma_ct] ?? 0);
+
+            $tong_muon_phieu += $sl_muon;
+            $tong_kiem_dem   += ($sl_dat + $sl_hong);
+
+            if ($sl_dat < 0 || $sl_hong < 0 || ($sl_dat + $sl_hong) !== $sl_muon) {
+                $loi = "Tổng số lượng kiểm đếm phải bằng tổng số lượng đã mượn ($sl_muon)";
+                break;
+            }
+
+            if ($sl_hong > 0) {
+                $tong_hong_all += $sl_hong;
+                $vi_pham_lines[] = "{$ct['ten_dc']}: hư hỏng/mất {$sl_hong} {$ct['don_vi_tinh']} (trên tổng {$sl_muon} mượn)";
+            }
+
+            $parsed_items[] = [
+                'ma_dc'   => (int)$ct['ma_dc'],
+                'sl_muon' => $sl_muon,
+                'sl_dat'  => $sl_dat,
+                'sl_hong' => $sl_hong,
+            ];
         }
 
-        $conn->begin_transaction();
-        try {
-            $stmt_ct_upd = $conn->prepare("UPDATE chi_tiet_muon SET tinh_trang_khi_tra = ? WHERE ma_ct = ? AND ma_pm = ?");
-            $stmt_kho_upd = $conn->prepare("UPDATE dung_cu SET so_luong_kha_dung = so_luong_kha_dung + ? WHERE ma_dc = ?");
+        if ($loi === '' && $tong_kiem_dem !== $tong_muon_phieu) {
+            $loi = "Tổng số lượng kiểm đếm phải bằng tổng số lượng đã mượn ($tong_muon_phieu)";
+        }
 
-            foreach ($chi_tiet as $ct) {
-                $ma_ct = (int)$ct['ma_ct'];
-                $ma_dc = (int)$ct['ma_dc'];
-                $sl_muon = (int)$ct['so_luong_muon'];
-                $ghi_chu_tt = trim($tinh_trang_arr[$ma_ct] ?? 'Bình thường');
+        if ($loi === '') {
+            $dc_cols  = array_column($conn->query("SHOW COLUMNS FROM dung_cu")->fetch_all(MYSQLI_ASSOC), 'Field');
+            $has_muon = in_array('so_luong_dang_muon', $dc_cols, true);
+            $has_hong = in_array('so_luong_hong', $dc_cols, true);
 
-                $sl_cong_kho = isset($sl_hoan_kho_arr[$ma_ct]) ? (int)$sl_hoan_kho_arr[$ma_ct] : $sl_muon;
-                if ($sl_cong_kho < 0 || $sl_cong_kho > $sl_muon) {
-                    throw new Exception("Số lượng cộng lại kho của '" . $ct['ten_dc'] . "' phải từ 0 đến " . $sl_muon . ".");
+            $conn->begin_transaction();
+            try {
+                foreach ($parsed_items as $p) {
+                    $sets = ["so_luong_kha_dung = so_luong_kha_dung + ?"];
+                    $types = "i";
+                    $vals  = [$p['sl_dat']];
+
+                    if ($has_muon) {
+                        $sets[] = "so_luong_dang_muon = GREATEST(0, so_luong_dang_muon - ?)";
+                        $types .= "i";
+                        $vals[]  = $p['sl_muon'];
+                    }
+                    if ($has_hong && $p['sl_hong'] > 0) {
+                        $sets[] = "so_luong_hong = so_luong_hong + ?";
+                        $types .= "i";
+                        $vals[]  = $p['sl_hong'];
+                    }
+
+                    $types .= "i";
+                    $vals[]  = $p['ma_dc'];
+
+                    $sql_dc = "UPDATE dung_cu SET " . implode(', ', $sets) . " WHERE ma_dc = ?";
+                    $st_dc = $conn->prepare($sql_dc);
+                    $st_dc->bind_param($types, ...$vals);
+                    $st_dc->execute();
+                    $st_dc->close();
                 }
 
-                $stmt_ct_upd->bind_param("sii", $ghi_chu_tt, $ma_ct, $ma_pm);
-                $stmt_ct_upd->execute();
+                $now = date('Y-m-d H:i:s');
+                $stmt_pm = $conn->prepare("UPDATE phieu_muon SET trang_thai = 'Đã trả', ngay_tra_thuc_te = ? WHERE ma_pm = ?");
+                $stmt_pm->bind_param("si", $now, $ma_pm);
+                $stmt_pm->execute();
+                $stmt_pm->close();
 
-                if ($sl_cong_kho > 0) {
-                    $stmt_kho_upd->bind_param("ii", $sl_cong_kho, $ma_dc);
-                    $stmt_kho_upd->execute();
+                $conn->commit();
+
+                // Nếu có phát sinh hư hỏng / mất mát -> tự động chuyển sang form Lập biên bản vi phạm (TC_NT_02, TC_BB_01)
+                if ($tong_hong_all > 0) {
+                    $_SESSION['pending_violation'] = [
+                        'ma_pm'    => $ma_pm,
+                        'ma_nd'    => (int)$phieu['ma_nd'],
+                        'noi_dung' => implode("; ", $vi_pham_lines),
+                    ];
+                    header("Location: bien_ban.php?ma_pm=" . $ma_pm);
+                    exit();
                 }
+
+                header("Location: index.php?msg=" . urlencode("Đã nhận trả đầy đủ thiết bị cho phiếu #$ma_pm.") . "&type=success");
+                exit();
+            } catch (Exception $e) {
+                $conn->rollback();
+                $loi = 'Lỗi: ' . $e->getMessage();
             }
-
-            $trang_thai_moi = 'Đã trả';
-            $stmt_pm_upd = $conn->prepare("
-                UPDATE phieu_muon
-                SET ngay_tra_thuc_te = ?, trang_thai = ?
-                WHERE ma_pm = ? AND trang_thai IN ('Đang mượn', 'Quá hạn')
-            ");
-            $stmt_pm_upd->bind_param("ssi", $ngay_tra_sql, $trang_thai_moi, $ma_pm);
-            $stmt_pm_upd->execute();
-
-            if ($stmt_pm_upd->affected_rows === 0) {
-                throw new Exception("Phiếu mượn đã được trả trước đó.");
-            }
-
-            $conn->commit();
-            header("Location: index.php?trang_thai=" . urlencode('Đã trả'));
-            exit;
-        } catch (Exception $e) {
-            $conn->rollback();
-            $loi = $e->getMessage();
         }
     }
 }
-
-$mac_dinh_ngay_tra = date('Y-m-d\TH:i');
 ?>
 <!DOCTYPE html>
 <html lang="vi">
 <head>
     <meta charset="UTF-8">
-    <title>Xác nhận trả đồ - Phiếu #<?= $ma_pm ?></title>
+    <title>Nhận trả thiết bị - Phiếu #<?= $ma_pm ?></title>
     <link rel="stylesheet" href="../assets/css/style.css">
     <style>
-        body { display: block; font-family: Arial, sans-serif; max-width: 920px; margin: 24px auto; padding: 0 16px; }
-        .form-group { margin-bottom: 14px; }
-        label { display: block; font-weight: bold; margin-bottom: 6px; }
-        input[type="datetime-local"], input[type="text"], input[type="number"] { width: 100%; padding: 7px; box-sizing: border-box; }
-        table { width: 100%; border-collapse: collapse; margin: 14px 0; }
-        th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; }
-        th { background: #f4f6f8; }
-        .alert-error { background: #ffeaea; border: 1px solid #ff3b30; padding: 10px; margin-bottom: 14px; }
-        .btn { display: inline-block; padding: 8px 14px; text-decoration: none; border-radius: 4px; border: 1px solid #ccc; color: #222; background: #fff; cursor: pointer; }
-        .btn-return { background: #b45309; color: #fff; border-color: #b45309; }
+        body { display: block; font-family: Arial, sans-serif; max-width: 860px; margin: 24px auto; padding: 0 16px; background: #f8fafc; color: #0f172a; }
+        .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 24px; }
+        table { width: 100%; border-collapse: collapse; margin: 16px 0; }
+        th, td { border: 1px solid #e2e8f0; padding: 10px 12px; text-align: left; font-size: 13.5px; }
+        th { background: #f1f5f9; }
+        input[type="number"] { width: 90px; padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 6px; }
+        .alert-error { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; padding: 12px 14px; border-radius: 8px; margin-bottom: 16px; font-weight: 600; }
+        .btn { display: inline-block; padding: 9px 15px; border-radius: 8px; border: 1px solid #cbd5e1; background: #fff; color: #1e293b; text-decoration: none; font-weight: 600; font-size: 13.5px; cursor: pointer; }
+        .btn-primary { background: #2563eb; border-color: #2563eb; color: #fff; }
     </style>
 </head>
 <body>
-    <h2>Xác nhận trả dụng cụ - Phiếu #<?= $ma_pm ?></h2>
+    <div style="margin-bottom: 14px;">
+        <a href="index.php" class="btn">← Quay lại danh sách</a>
+    </div>
 
-    <?php if ($loi): ?>
-        <div class="alert-error"><?= htmlspecialchars($loi) ?></div>
-    <?php endif; ?>
+    <div class="card">
+        <h2 style="margin:0 0 12px;">Nhận trả thiết bị — Phiếu #<?= $ma_pm ?></h2>
 
-    <?php if ($phieu): ?>
-        <p><strong>Người mượn:</strong> <?= htmlspecialchars($phieu['ho_ten']) ?> (<?= htmlspecialchars($phieu['ten_dang_nhap']) ?>)</p>
-        <p><strong>Ngày mượn:</strong> <?= htmlspecialchars($phieu['ngay_muon']) ?> | <strong>Hạn trả:</strong> <?= htmlspecialchars($phieu['han_tra']) ?></p>
-        <p><strong>Trạng thái hiện tại:</strong> <strong><?= htmlspecialchars($phieu['trang_thai']) ?></strong></p>
+        <?php if ($loi !== ''): ?>
+            <div class="alert-error"><?= htmlspecialchars($loi, ENT_QUOTES, 'UTF-8') ?></div>
+        <?php endif; ?>
 
-        <?php if (in_array($phieu['trang_thai'], ['Đang mượn', 'Quá hạn'], true)): ?>
-            <form method="POST">
+        <?php if ($phieu): ?>
+            <p style="margin:4px 0;"><strong>Người mượn:</strong> <?= htmlspecialchars($phieu['ho_ten']) ?> (<?= htmlspecialchars($phieu['ten_dang_nhap']) ?>)</p>
+            <p style="margin:4px 0 14px;"><strong>Ngày nhận:</strong> <?= htmlspecialchars($phieu['ngay_muon']) ?> | <strong>Hạn trả:</strong> <?= htmlspecialchars($phieu['han_tra']) ?></p>
+
+            <form method="POST" novalidate>
                 <input type="hidden" name="id" value="<?= (int)$phieu['ma_pm'] ?>">
-
-                <div class="form-group">
-                    <label for="ngay_tra_thuc_te">Ngày trả thực tế:</label>
-                    <input type="datetime-local" name="ngay_tra_thuc_te" id="ngay_tra_thuc_te" value="<?= htmlspecialchars($mac_dinh_ngay_tra) ?>" required>
-                </div>
-
                 <table>
                     <thead>
                         <tr>
-                            <th>Dụng cụ</th>
+                            <th>Tên dụng cụ</th>
                             <th>Số lượng mượn</th>
-                            <th>Ghi chú tình trạng khi trả</th>
-                            <th>SL cộng lại kho</th>
+                            <th>Số lượng đạt (Tốt)</th>
+                            <th>Hư hỏng / Mất mát</th>
                         </tr>
                     </thead>
                     <tbody>
-                        <?php foreach ($chi_tiet as $ct): ?>
-                            <?php $ma_ct = (int)$ct['ma_ct']; $sl_m = (int)$ct['so_luong_muon']; ?>
+                        <?php foreach ($chi_tiet as $ct):
+                            $cid = (int)$ct['ma_ct'];
+                            $slm = (int)$ct['so_luong_muon'];
+                            $val_dat  = isset($_POST['so_luong_dat'][$cid]) ? (int)$_POST['so_luong_dat'][$cid] : $slm;
+                            $val_hong = isset($_POST['so_luong_hong'][$cid]) ? (int)$_POST['so_luong_hong'][$cid] : 0;
+                        ?>
                             <tr>
-                                <td><?= htmlspecialchars($ct['ten_dc']) ?> (<?= htmlspecialchars($ct['don_vi_tinh']) ?>)</td>
-                                <td><?= $sl_m ?></td>
-                                <td>
-                                    <input type="text" name="tinh_trang_khi_tra[<?= $ma_ct ?>]" value="Tốt" placeholder="VD: Tốt, xước nhẹ, hỏng..." required>
-                                </td>
-                                <td>
-                                    <input type="number" name="so_luong_hoan_kho[<?= $ma_ct ?>]" min="0" max="<?= $sl_m ?>" value="<?= $sl_m ?>" required>
-                                </td>
+                                <td><strong><?= htmlspecialchars($ct['ten_dc']) ?></strong></td>
+                                <td><strong><?= $slm ?></strong> <?= htmlspecialchars($ct['don_vi_tinh']) ?></td>
+                                <td><input type="number" name="so_luong_dat[<?= $cid ?>]" value="<?= $val_dat ?>" min="0"></td>
+                                <td><input type="number" name="so_luong_hong[<?= $cid ?>]" value="<?= $val_hong ?>" min="0"></td>
                             </tr>
                         <?php endforeach; ?>
                     </tbody>
                 </table>
 
-                <button type="submit" class="btn btn-return">Xác nhận trả đồ &amp; cộng kho</button>
-                <a href="index.php" class="btn">Quay lại danh sách</a>
+                <button type="submit" class="btn btn-primary">Ghi nhận / Lưu</button>
             </form>
-        <?php else: ?>
-            <p><strong>Ngày trả thực tế:</strong> <?= htmlspecialchars($phieu['ngay_tra_thuc_te'] ?? '-') ?></p>
-            <a href="index.php" class="btn">Quay lại danh sách</a>
         <?php endif; ?>
-    <?php else: ?>
-        <a href="index.php" class="btn">Quay lại danh sách</a>
-    <?php endif; ?>
+    </div>
 </body>
 </html>

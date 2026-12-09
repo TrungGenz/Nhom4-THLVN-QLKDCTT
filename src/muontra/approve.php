@@ -1,15 +1,13 @@
 <?php
-if (session_status() === PHP_SESSION_NONE) {
-    session_start();
-}
+if (session_status() === PHP_SESSION_NONE) session_start();
 date_default_timezone_set('Asia/Ho_Chi_Minh');
 
 if (!isset($_SESSION['ma_nd'])) {
     header("Location: ../auth/login.php");
     exit();
 }
-if (($_SESSION['vai_tro'] ?? '') !== 'admin') {
-    header("Location: index.php?msg=" . urlencode("Chỉ Quản trị viên (Admin) mới có quyền thực hiện thao tác này!") . "&type=danger");
+if (!in_array($_SESSION['vai_tro'] ?? '', ['admin', 'thukho'], true)) {
+    header("Location: index.php?msg=" . urlencode("Bạn không có quyền duyệt phiếu!") . "&type=danger");
     exit();
 }
 require_once '../config/db.php';
@@ -35,10 +33,6 @@ if ($ma_pm <= 0) {
     if (!$phieu) {
         $loi = 'Không tìm thấy phiếu mượn #' . $ma_pm . '.';
     } else {
-        if ($phieu['trang_thai'] === 'Chờ duyệt' && strtotime($phieu['han_tra']) <= time()) {
-            $loi = 'Phiếu mượn này đã quá hạn trả dự kiến (' . $phieu['han_tra'] . '), không thể duyệt xuất kho.';
-        }
-
         $stmt_ct = $conn->prepare("
             SELECT ct.ma_ct, ct.ma_dc, ct.so_luong_muon, dc.ten_dc, dc.don_vi_tinh, dc.so_luong_kha_dung
             FROM chi_tiet_muon ct
@@ -54,15 +48,16 @@ if ($ma_pm <= 0) {
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && $phieu && $loi === '') {
     if ($phieu['trang_thai'] !== 'Chờ duyệt') {
         $loi = 'Chỉ có thể duyệt phiếu đang ở trạng thái Chờ duyệt.';
-    } elseif (strtotime($phieu['han_tra']) <= time()) {
-        $loi = 'Phiếu mượn đã quá hạn trả dự kiến, không thể duyệt xuất kho.';
     } elseif (empty($chi_tiet)) {
         $loi = 'Phiếu mượn không có dụng cụ nào để xuất kho.';
     } else {
+        $dc_cols = array_column($conn->query("SHOW COLUMNS FROM dung_cu")->fetch_all(MYSQLI_ASSOC), 'Field');
+        $has_giu  = in_array('so_luong_giu', $dc_cols, true);
+        $has_muon = in_array('so_luong_dang_muon', $dc_cols, true);
+
         $conn->begin_transaction();
         try {
-            $stmt_lock = $conn->prepare("SELECT ten_dc, so_luong_kha_dung FROM dung_cu WHERE ma_dc = ? FOR UPDATE");
-            $stmt_tru  = $conn->prepare("UPDATE dung_cu SET so_luong_kha_dung = so_luong_kha_dung - ? WHERE ma_dc = ?");
+            $stmt_lock = $conn->prepare("SELECT * FROM dung_cu WHERE ma_dc = ? FOR UPDATE");
 
             foreach ($chi_tiet as $item) {
                 $ma_dc = (int)$item['ma_dc'];
@@ -71,23 +66,37 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $phieu && $loi === '') {
                 $stmt_lock->bind_param("i", $ma_dc);
                 $stmt_lock->execute();
                 $dc_now = $stmt_lock->get_result()->fetch_assoc();
+                if (!$dc_now) throw new Exception("Không tìm thấy dụng cụ mã #$ma_dc.");
 
-                if (!$dc_now || (int)$dc_now['so_luong_kha_dung'] < $sl_muon) {
-                    throw new Exception("Dụng cụ '" . $item['ten_dc'] . "' không đủ số lượng khả dụng trong kho.");
+                $giu_hien_tai = $has_giu ? (int)$dc_now['so_luong_giu'] : 0;
+                if ($has_giu && $giu_hien_tai >= $sl_muon) {
+                    // Đã giữ từ lúc tạo phiếu -> chuyển sang Đang mượn
+                    $sql_upd_dc = $has_muon
+                        ? "UPDATE dung_cu SET so_luong_giu = so_luong_giu - ?, so_luong_dang_muon = so_luong_dang_muon + ? WHERE ma_dc = ?"
+                        : "UPDATE dung_cu SET so_luong_giu = so_luong_giu - ? WHERE ma_dc = ?";
+                    $st = $conn->prepare($sql_upd_dc);
+                    if ($has_muon) $st->bind_param("iii", $sl_muon, $sl_muon, $ma_dc);
+                    else $st->bind_param("ii", $sl_muon, $ma_dc);
+                    $st->execute();
+                    $st->close();
+                } else {
+                    if ((int)$dc_now['so_luong_kha_dung'] < $sl_muon) {
+                        throw new Exception("Dụng cụ '" . $item['ten_dc'] . "' không đủ số lượng khả dụng trong kho.");
+                    }
+                    $sql_upd_dc = $has_muon
+                        ? "UPDATE dung_cu SET so_luong_kha_dung = so_luong_kha_dung - ?, so_luong_dang_muon = so_luong_dang_muon + ? WHERE ma_dc = ?"
+                        : "UPDATE dung_cu SET so_luong_kha_dung = so_luong_kha_dung - ? WHERE ma_dc = ?";
+                    $st = $conn->prepare($sql_upd_dc);
+                    if ($has_muon) $st->bind_param("iii", $sl_muon, $sl_muon, $ma_dc);
+                    else $st->bind_param("ii", $sl_muon, $ma_dc);
+                    $st->execute();
+                    $st->close();
                 }
-
-                $stmt_tru->bind_param("ii", $sl_muon, $ma_dc);
-                $stmt_tru->execute();
             }
 
-            $trang_thai_moi = 'Đang mượn';
-            $stmt_upd = $conn->prepare("UPDATE phieu_muon SET trang_thai = ? WHERE ma_pm = ? AND trang_thai = 'Chờ duyệt'");
-            $stmt_upd->bind_param("si", $trang_thai_moi, $ma_pm);
+            $stmt_upd = $conn->prepare("UPDATE phieu_muon SET trang_thai = 'Đang mượn' WHERE ma_pm = ? AND trang_thai = 'Chờ duyệt'");
+            $stmt_upd->bind_param("i", $ma_pm);
             $stmt_upd->execute();
-
-            if ($stmt_upd->affected_rows === 0) {
-                throw new Exception("Phiếu mượn đã được xử lý trước đó.");
-            }
 
             $conn->commit();
             header("Location: index.php?trang_thai=" . urlencode('Đang mượn'));
@@ -117,27 +126,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $phieu && $loi === '') {
 </head>
 <body>
     <h2>Duyệt phiếu mượn #<?= $ma_pm ?></h2>
-
-    <?php if ($loi): ?>
-        <div class="alert-error"><?= htmlspecialchars($loi) ?></div>
-    <?php endif; ?>
-
+    <?php if ($loi): ?><div class="alert-error"><?= htmlspecialchars($loi) ?></div><?php endif; ?>
     <?php if ($phieu): ?>
         <p><strong>Người mượn:</strong> <?= htmlspecialchars($phieu['ho_ten']) ?> (<?= htmlspecialchars($phieu['ten_dang_nhap']) ?>)</p>
-        <p><strong>Ngày mượn:</strong> <?= htmlspecialchars($phieu['ngay_muon']) ?> | <strong>Hạn trả:</strong> <?= htmlspecialchars($phieu['han_tra']) ?></p>
-        <p><strong>Trạng thái hiện tại:</strong> <strong><?= htmlspecialchars($phieu['trang_thai']) ?></strong></p>
-        <?php if (!empty($phieu['ghi_chu'])): ?>
-            <p><strong>Ghi chú:</strong> <?= htmlspecialchars($phieu['ghi_chu']) ?></p>
-        <?php endif; ?>
-
+        <p><strong>Ngày nhận:</strong> <?= htmlspecialchars($phieu['ngay_muon']) ?> | <strong>Hạn trả:</strong> <?= htmlspecialchars($phieu['han_tra']) ?></p>
         <table>
-            <thead>
-                <tr>
-                    <th>Dụng cụ</th>
-                    <th>Số lượng mượn</th>
-                    <th>Khả dụng hiện tại</th>
-                </tr>
-            </thead>
+            <thead><tr><th>Dụng cụ</th><th>Số lượng mượn</th><th>Khả dụng hiện tại</th></tr></thead>
             <tbody>
                 <?php foreach ($chi_tiet as $ct): ?>
                     <tr>
@@ -148,18 +142,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $phieu && $loi === '') {
                 <?php endforeach; ?>
             </tbody>
         </table>
-
         <?php if ($phieu['trang_thai'] === 'Chờ duyệt' && empty($loi)): ?>
             <form method="POST">
                 <input type="hidden" name="id" value="<?= (int)$phieu['ma_pm'] ?>">
-                <button type="submit" class="btn btn-approve">Xác nhận duyệt &amp; trừ kho</button>
+                <button type="submit" class="btn btn-approve">Xác nhận duyệt &amp; xuất kho</button>
                 <a href="index.php" class="btn">Quay lại danh sách</a>
             </form>
         <?php else: ?>
             <a href="index.php" class="btn">Quay lại danh sách</a>
         <?php endif; ?>
-    <?php else: ?>
-        <a href="index.php" class="btn">Quay lại danh sách</a>
     <?php endif; ?>
 </body>
 </html>
