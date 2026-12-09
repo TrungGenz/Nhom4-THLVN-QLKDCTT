@@ -1,5 +1,6 @@
 <?php
 session_start();
+date_default_timezone_set('Asia/Ho_Chi_Minh');
 require_once '../config/db.php';
 
 // Chặn truy cập nếu chưa đăng nhập
@@ -13,14 +14,21 @@ if (!empty($_SESSION['bat_buoc_doi_mk'])) {
 }
 
 $ma_nd = (int)$_SESSION['ma_nd'];
-$vai_tro = $_SESSION['vai_tro'] ?? 'nguoimuon';
+$vai_tro =$_SESSION['vai_tro'] ?? 'nguoimuon';
 $is_admin = ($vai_tro === 'admin');
 
-$thong_bao = $_GET['msg'] ?? '';
-$loai_thong_bao = $_GET['type'] ?? 'success';
+// Tự động cập nhật các phiếu 'Đang mượn' đã quá hạn trả sang 'Quá hạn'
+$now = date('Y-m-d H:i:s');
+$stmt_overdue =$conn->prepare("UPDATE phieu_muon SET trang_thai = 'Quá hạn' WHERE trang_thai = 'Đang mượn' AND han_tra < ?");
+if ($stmt_overdue) {
+    $stmt_overdue->bind_param("s", $now);
+    $stmt_overdue->execute();$stmt_overdue->close();
+}
 
-$trang_thai_loc = $_GET['trang_thai'] ?? '';
-$ds_trang_thai = ['Chờ duyệt', 'Đang mượn', 'Đã trả', 'Quá hạn'];
+$thong_bao =$_GET['msg'] ?? '';
+$loai_thong_bao =$_GET['type'] ?? 'success';
+
+$trang_thai_loc = $_GET['trang_thai'] ?? '';$ds_trang_thai = ['Chờ duyệt', 'Đang mượn', 'Đã trả', 'Quá hạn'];
 
 $sql = "
     SELECT
@@ -41,19 +49,16 @@ $sql = "
 ";
 
 $conditions = [];
-$params = [];
-$types = '';
+$params = [];$types = '';
 
 // Nếu là sinh viên -> chỉ lấy phiếu mượn của chính sinh viên đó
-if ($vai_tro === 'nguoimuon') {
-    $conditions[] = "pm.ma_nd = ?";
-    $params[] = $ma_nd;
+if ($vai_tro === 'nguoimuon') {$conditions[] = "pm.ma_nd = ?";
+    $params[] =$ma_nd;
     $types .= 'i';
 }
 
-if ($trang_thai_loc !== '' && in_array($trang_thai_loc, $ds_trang_thai, true)) {
-    $conditions[] = "pm.trang_thai = ?";
-    $params[] = $trang_thai_loc;
+if ($trang_thai_loc !== '' && in_array($trang_thai_loc, $ds_trang_thai, true)) {$conditions[] = "pm.trang_thai = ?";
+    $params[] =$trang_thai_loc;
     $types .= 's';
 }
 
@@ -64,11 +69,10 @@ if (!empty($conditions)) {
 $sql .= " GROUP BY pm.ma_pm ORDER BY pm.ma_pm DESC";
 
 $stmt = $conn->prepare($sql);
-if (!empty($params)) {
-    $stmt->bind_param($types, ...$params);
+if (!empty($params)) {$stmt->bind_param($types, ...$params);
 }
 $stmt->execute();
-$result = $stmt->get_result();
+$result =$stmt->get_result();
 ?>
 <!DOCTYPE html>
 <html lang="vi">
@@ -92,6 +96,10 @@ $result = $stmt->get_result();
         .btn-primary { background: #1d4ed8; color: #fff; border-color: #1d4ed8; }
         .btn-approve { background: #15803d; color: #fff; border-color: #15803d; }
         .btn-return { background: #b45309; color: #fff; border-color: #b45309; }
+        .status-overdue { color: #dc2626; font-weight: 700; }
+        .status-borrowing { color: #2563eb; font-weight: 700; }
+        .status-returned { color: #16a34a; font-weight: 700; }
+        .status-pending { color: #d97706; font-weight: 700; }
     </style>
 </head>
 <body>
@@ -111,8 +119,8 @@ $result = $stmt->get_result();
 
     <div class="filter-bar">
         <a href="index.php" class="filter-btn <?= $trang_thai_loc === '' ? 'active' : '' ?>">Tất cả</a>
-        <?php foreach ($ds_trang_thai as $tt): ?>
-            <a href="index.php?trang_thai=<?= urlencode($tt) ?>" class="filter-btn <?= $trang_thai_loc === $tt ? 'active' : '' ?>">
+        <?php foreach ($ds_trang_thai as$tt): ?>
+            <a href="index.php?trang_thai=<?= urlencode($tt) ?>" class="filter-btn <?= $trang_thai_loc ===$tt ? 'active' : '' ?>">
                 <?= htmlspecialchars($tt, ENT_QUOTES, 'UTF-8') ?>
             </a>
         <?php endforeach; ?>
@@ -138,7 +146,16 @@ $result = $stmt->get_result();
                     <td colspan="9" style="text-align:center; color:#64748b; padding:24px;">Không có phiếu mượn nào phù hợp với bộ lọc.</td>
                 </tr>
             <?php else: ?>
-                <?php while ($row = $result->fetch_assoc()): ?>
+                <?php while ($row =$result->fetch_assoc()): ?>
+                    <?php
+                        $statusClass = match ($row['trang_thai']) {
+                            'Quá hạn'   => 'status-overdue',
+                            'Đang mượn' => 'status-borrowing',
+                            'Đã trả'    => 'status-returned',
+                            default     => 'status-pending',
+                        };
+                        $cho_duyet_qua_han = ($row['trang_thai'] === 'Chờ duyệt' && strtotime($row['han_tra']) <= time());
+                    ?>
                     <tr>
                         <td><strong>#<?= (int)$row['ma_pm'] ?></strong></td>
                         <td>
@@ -146,15 +163,21 @@ $result = $stmt->get_result();
                             <small style="color:#64748b;">(<?= htmlspecialchars($row['ten_dang_nhap'], ENT_QUOTES, 'UTF-8') ?>)</small>
                         </td>
                         <td><?= htmlspecialchars($row['ngay_muon'], ENT_QUOTES, 'UTF-8') ?></td>
-                        <td><?= htmlspecialchars($row['han_tra'], ENT_QUOTES, 'UTF-8') ?></td>
+                        <td class="<?= $row['trang_thai'] === 'Quá hạn' ? 'status-overdue' : '' ?>">
+                            <?= htmlspecialchars($row['han_tra'], ENT_QUOTES, 'UTF-8') ?>
+                        </td>
                         <td><?= htmlspecialchars($row['ngay_tra_thuc_te'] ?? '-', ENT_QUOTES, 'UTF-8') ?></td>
                         <td><?= (int)$row['tong_so_luong'] ?> món (<?= (int)$row['so_loai_dc'] ?> loại)</td>
-                        <td><strong><?= htmlspecialchars($row['trang_thai'], ENT_QUOTES, 'UTF-8') ?></strong></td>
+                        <td><span class="<?= $statusClass ?>"><?= htmlspecialchars($row['trang_thai'], ENT_QUOTES, 'UTF-8') ?></span></td>
                         <td><?= htmlspecialchars($row['ghi_chu'] ?? '', ENT_QUOTES, 'UTF-8') ?></td>
                         <td>
                             <?php if ($is_admin): ?>
                                 <?php if ($row['trang_thai'] === 'Chờ duyệt'): ?>
-                                    <a href="approve.php?id=<?= (int)$row['ma_pm'] ?>" class="btn btn-approve">Duyệt phiếu</a>
+                                    <?php if ($cho_duyet_qua_han): ?>
+                                        <span style="color:#dc2626; font-weight:600;">Đã quá hạn duyệt</span>
+                                    <?php else: ?>
+                                        <a href="approve.php?id=<?= (int)$row['ma_pm'] ?>" class="btn btn-approve">Duyệt phiếu</a>
+                                    <?php endif; ?>
                                 <?php elseif ($row['trang_thai'] === 'Đang mượn' || $row['trang_thai'] === 'Quá hạn'): ?>
                                     <a href="return.php?id=<?= (int)$row['ma_pm'] ?>" class="btn btn-return">Xác nhận trả</a>
                                 <?php else: ?>
@@ -162,7 +185,9 @@ $result = $stmt->get_result();
                                 <?php endif; ?>
                             <?php else: ?>
                                 <?php if ($row['trang_thai'] === 'Chờ duyệt'): ?>
-                                    <span style="color:#d97706; font-weight:600;">Chờ admin duyệt</span>
+                                    <span style="color:#d97706; font-weight:600;">
+                                        <?= $cho_duyet_qua_han ? 'Quá hạn chờ duyệt' : 'Chờ admin duyệt' ?>
+                                    </span>
                                 <?php elseif ($row['trang_thai'] === 'Đang mượn'): ?>
                                     <span style="color:#2563eb; font-weight:600;">Đang mượn</span>
                                 <?php elseif ($row['trang_thai'] === 'Quá hạn'): ?>

@@ -2,6 +2,8 @@
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
+date_default_timezone_set('Asia/Ho_Chi_Minh');
+
 if (!isset($_SESSION['ma_nd'])) {
     header("Location: ../auth/login.php");
     exit();
@@ -33,6 +35,10 @@ if ($ma_pm <= 0) {
     if (!$phieu) {
         $loi = 'Không tìm thấy phiếu mượn #' . $ma_pm . '.';
     } else {
+        if ($phieu['trang_thai'] === 'Chờ duyệt' && strtotime($phieu['han_tra']) <= time()) {
+            $loi = 'Phiếu mượn này đã quá hạn trả dự kiến (' . $phieu['han_tra'] . '), không thể duyệt xuất kho.';
+        }
+
         $stmt_ct = $conn->prepare("
             SELECT ct.ma_ct, ct.ma_dc, ct.so_luong_muon, dc.ten_dc, dc.don_vi_tinh, dc.so_luong_kha_dung
             FROM chi_tiet_muon ct
@@ -48,6 +54,8 @@ if ($ma_pm <= 0) {
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && $phieu && $loi === '') {
     if ($phieu['trang_thai'] !== 'Chờ duyệt') {
         $loi = 'Chỉ có thể duyệt phiếu đang ở trạng thái Chờ duyệt.';
+    } elseif (strtotime($phieu['han_tra']) <= time()) {
+        $loi = 'Phiếu mượn đã quá hạn trả dự kiến, không thể duyệt xuất kho.';
     } elseif (empty($chi_tiet)) {
         $loi = 'Phiếu mượn không có dụng cụ nào để xuất kho.';
     } else {

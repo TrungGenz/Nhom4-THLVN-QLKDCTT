@@ -1,749 +1,759 @@
 <?php
 session_start();
-require_once '../config/db.php';
+require_once __DIR__ . '/../config/db.php';
 
-if (!isset($_SESSION['ma_nd'])) {
+// Kiểm tra đăng nhập đồng bộ với auth/dashboard.php
+if (!isset($_SESSION['ma_nd']) && !isset($_SESSION['user_id']) && !isset($_SESSION['id']) && !isset($_SESSION['ten_dang_nhap'])) {
     header("Location: ../auth/login.php");
     exit();
 }
+
+// Bắt buộc đổi mật khẩu nếu tài khoản vừa được Admin reset
 if (!empty($_SESSION['bat_buoc_doi_mk'])) {
     header("Location: ../auth/doi_mat_khau.php");
     exit();
 }
 
-$ho_ten = $_SESSION['ho_ten'] ?? 'Người dùng';
-$vai_tro = $_SESSION['vai_tro'] ?? 'nguoimuon';
-$is_quan_ly = in_array($vai_tro, ['admin', 'thukho'], true);
+$ho_ten = $_SESSION['ho_ten']
+    ?? ($_SESSION['user']['ho_ten'] ?? ($_SESSION['ten_dang_nhap'] ?? 'Quản trị viên'));
+
+$vai_tro_raw = strtolower((string)($_SESSION['vai_tro']
+    ?? ($_SESSION['user']['vai_tro'] ?? ($_SESSION['role'] ?? 'admin'))));
+
+$vai_tro = match ($vai_tro_raw) {
+    'admin', 'quan_tri', 'quản trị viên' => 'admin',
+    'thukho', 'thu_kho', 'thủ kho' => 'thukho',
+    default => 'nguoimuon',
+};
 
 $ten_vai_tro = match ($vai_tro) {
     'admin' => 'Quản trị viên',
-    'thukho' => 'Thủ kho / Giảng viên',
+    'thukho' => 'Thủ kho',
     default => 'Sinh viên',
 };
 
-$words = preg_split('/\s+/', trim($ho_ten));
+$co_quyen_quan_ly = in_array($vai_tro, ['admin', 'thukho'], true);
+
+// Tạo chữ cái viết tắt cho Avatar giống dashboard.php
+$words = preg_split('/\s+/u', trim($ho_ten), -1, PREG_SPLIT_NO_EMPTY);
 if (count($words) >= 2) {
-    $initials = mb_strtoupper(mb_substr($words[count($words) - 2], 0, 1) . mb_substr($words[count($words) - 1], 0, 1));
+    $initials = mb_strtoupper(
+        mb_substr($words[count($words) - 2], 0, 1, 'UTF-8') .
+        mb_substr($words[count($words) - 1], 0, 1, 'UTF-8'),
+        'UTF-8'
+    );
 } else {
-    $initials = mb_strtoupper(mb_substr($ho_ten, 0, 2));
+    $initials = mb_strtoupper(mb_substr($ho_ten, 0, 2, 'UTF-8'), 'UTF-8');
 }
 
-$thong_bao = $_GET['msg'] ?? '';
-$loai_thong_bao = $_GET['type'] ?? 'success';
+// Chuẩn hóa kết nối CSDL (hỗ trợ cả mysqli và PDO)
+$dbMode = null;
+if (isset($conn) && $conn instanceof mysqli) {
+    $dbMode = 'mysqli';
+    $conn->set_charset('utf8mb4');
+} elseif (isset($pdo) && $pdo instanceof PDO) {
+    $dbMode = 'pdo';
+} else {
+    $conn = new mysqli('localhost', 'root', '', 'qlkdctt');
+    $conn->set_charset('utf8mb4');
+    $dbMode = 'mysqli';
+}
 
-$keyword = trim($_GET['q'] ?? '');
-$loai_loc = trim($_GET['loai_dc'] ?? '');
-
-// Số loại dụng cụ tối đa trên 1 trang (đầy 5 loại sẽ tự đẩy sang trang 2, 3, 4...)
-$limit = 5;
-$page = max(1, (int)($_GET['page'] ?? 1));
-
-$ds_loai = [];
-$res_loai = mysqli_query($conn, "SELECT DISTINCT loai_dc FROM dung_cu WHERE loai_dc <> '' ORDER BY loai_dc ASC");
-if ($res_loai) {
-    while ($r = mysqli_fetch_assoc($res_loai)) {
-        $ds_loai[] = $r['loai_dc'];
+function dbFetchAll($mode, $conn, $pdo, string $sql): array {
+    if ($mode === 'mysqli') {
+        $res = $conn->query($sql);
+        return $res ? $res->fetch_all(MYSQLI_ASSOC) : [];
     }
+    $stmt = $pdo->query($sql);
+    return $stmt ? $stmt->fetchAll(PDO::FETCH_ASSOC) : [];
 }
 
-// Điều kiện lọc dùng chung
-$where_sql = " WHERE 1=1";
-$params = [];
-$types = "";
-
-if ($keyword !== '') {
-    $where_sql .= " AND ten_dc LIKE ?";
-    $params[] = '%' . $keyword . '%';
-    $types .= "s";
-}
-
-if ($loai_loc !== '') {
-    $where_sql .= " AND loai_dc = ?";
-    $params[] = $loai_loc;
-    $types .= "s";
-}
-
-// 1. Đếm tổng số loại dụng cụ & tổng số lượng toàn kho theo bộ lọc
-$sql_count = "SELECT 
-                COUNT(*) AS tong_loai,
-                COALESCE(SUM(so_luong_tong), 0) AS tong_tat_ca,
-                COALESCE(SUM(so_luong_kha_dung), 0) AS tong_kha_dung
-              FROM dung_cu" . $where_sql;
-$stmt_count = mysqli_prepare($conn, $sql_count);
-if (!empty($params)) {
-    mysqli_stmt_bind_param($stmt_count, $types, ...$params);
-}
-mysqli_stmt_execute($stmt_count);
-$row_count = mysqli_fetch_assoc(mysqli_stmt_get_result($stmt_count));
-mysqli_stmt_close($stmt_count);
-
-$tong_loai = (int)($row_count['tong_loai'] ?? 0);
-$tong_tat_ca = (int)($row_count['tong_tat_ca'] ?? 0);
-$tong_kha_dung = (int)($row_count['tong_kha_dung'] ?? 0);
-
-$tong_trang = max(1, (int)ceil($tong_loai / $limit));
-if ($page > $tong_trang) {
-    $page = $tong_trang;
-}
-$offset = ($page - 1) * $limit;
-
-// 2. Lấy danh sách dụng cụ của trang hiện tại
-$sql = "SELECT * FROM dung_cu" . $where_sql . " ORDER BY ma_dc ASC LIMIT ? OFFSET ?";
-$params_page = $params;
-$params_page[] = $limit;
-$params_page[] = $offset;
-$types_page = $types . "ii";
-
-$stmt = mysqli_prepare($conn, $sql);
-mysqli_stmt_bind_param($stmt, $types_page, ...$params_page);
-mysqli_stmt_execute($stmt);
-$result = mysqli_stmt_get_result($stmt);
-
-$items = [];
-while ($row = mysqli_fetch_assoc($result)) {
-    $tong_sl = (int)$row['so_luong_tong'];
-    $kha_dung = (int)$row['so_luong_kha_dung'];
-    $dang_muon = max(0, $tong_sl - $kha_dung);
-
-    $row['dang_muon_hien_thi'] = $dang_muon;
-    $row['duoc_giu_hien_thi'] = 0;
-    $row['khong_cho_muon_hien_thi'] = 0;
-
-    $items[] = $row;
-}
-mysqli_stmt_close($stmt);
-
-$so_luong_hien_thi = count($items);
-$tu_muc = $tong_loai > 0 ? ($offset + 1) : 0;
-$den_muc = min($offset + $so_luong_hien_thi, $tong_loai);
-
-// Hàm tạo link chuyển trang giữ nguyên bộ lọc tìm kiếm
-$tao_link_trang = function (int $trang_dich) use ($loai_loc, $keyword): string {
-    $query = ['page' => $trang_dich];
-    if ($loai_loc !== '') {
-        $query['loai_dc'] = $loai_loc;
+function dbEscape($mode, $conn, $pdo, string $val): string {
+    if ($mode === 'mysqli') {
+        return "'" . $conn->real_escape_string($val) . "'";
     }
-    if ($keyword !== '') {
-        $query['q'] = $keyword;
+    return $pdo->quote($val);
+}
+
+// Tự động dò cấu trúc bảng dung_cu và bảng danh mục/nhóm môn liên kết
+$colsInfo = dbFetchAll($dbMode, $conn ?? null, $pdo ?? null, "SHOW COLUMNS FROM dung_cu");
+$existingCols = array_column($colsInfo, 'Field');
+$colTypes = [];
+foreach ($colsInfo as $ci) {
+    $colTypes[$ci['Field']] = strtolower((string)$ci['Type']);
+}
+
+$pickCol = function (array $candidates) use ($existingCols): ?string {
+    foreach ($candidates as $c) {
+        if (in_array($c, $existingCols, true)) {
+            return $c;
+        }
     }
-    return 'index.php?' . http_build_query($query);
+    return null;
 };
+
+$idCol       = $pickCol(['ma_dc', 'id', 'id_dung_cu', 'ma_dung_cu']) ?? 'id';
+$codeCol     = $pickCol(['ma_dung_cu', 'ma_dc', 'ma_do_dung', 'ma_thiet_bi', 'id']) ?? $idCol;
+$nameCol     = $pickCol(['ten_dung_cu', 'ten_dc', 'ten']) ?? 'ten_dung_cu';
+$unitCol     = $pickCol(['don_vi_tinh', 'don_vi', 'dvt']);
+$imgCol      = $pickCol(['hinh_anh', 'anh', 'image']);
+$totalCol    = $pickCol(['so_luong_tong', 'tong_so_luong', 'so_luong']);
+$borrowedCol = $pickCol(['so_luong_dang_muon', 'dang_muon', 'so_luong_muon']);
+$reservedCol = $pickCol(['so_luong_giu', 'duoc_giu', 'giu_cho']);
+$brokenCol   = $pickCol(['so_luong_hong', 'khong_the_cho_muon', 'hu_hong', 'so_luong_khong_kha_dung']);
+$availCol    = $pickCol(['so_luong_kha_dung', 'kha_dung', 'so_luong_con']);
+$statusCol   = $pickCol(['tinh_trang', 'trang_thai']);
+
+// Xác định cột nhóm môn trực tiếp hoặc qua khóa ngoại
+$catTextCol    = null;
+$catFkCol      = null;
+$joinSql       = '';
+$catSelect     = "'Thể thao' AS _ten_nhom_mon";
+$catFilterExpr = null;
+
+foreach (['nhom_mon', 'mon_the_thao', 'loai_dung_cu', 'danh_muc', 'the_loai'] as $c) {
+    if (in_array($c, $existingCols, true) && (str_contains($colTypes[$c], 'char') || str_contains($colTypes[$c], 'text') || str_contains($colTypes[$c], 'enum'))) {
+        $catTextCol = $c;
+        break;
+    }
+}
+
+if ($catTextCol !== null) {
+    $catSelect     = "dc.`$catTextCol` AS _ten_nhom_mon";
+    $catFilterExpr = "dc.`$catTextCol`";
+} else {
+    $catFkCol = $pickCol(['ma_nhom', 'ma_danh_muc', 'nhom_mon_id', 'danh_muc_id', 'loai_id', 'the_loai_id', 'id_nhom_mon', 'id_danh_muc', 'id_loai', 'nhom_mon', 'danh_muc', 'loai_dung_cu']);
+    if ($catFkCol !== null) {
+        $tablesRows = dbFetchAll($dbMode, $conn ?? null, $pdo ?? null, "SHOW TABLES");
+        $allTables = array_map(fn($r) => (string)array_values($r)[0], $tablesRows);
+        foreach (['nhom_mon', 'nhom_mon_the_thao', 'danh_muc', 'danh_muc_dung_cu', 'loai_dung_cu', 'the_loai'] as $tbl) {
+            if (in_array($tbl, $allTables, true)) {
+                $tCols = array_column(dbFetchAll($dbMode, $conn ?? null, $pdo ?? null, "SHOW COLUMNS FROM `$tbl`"), 'Field');
+                $tPk = null;
+                foreach (['ma_nhom', 'ma_danh_muc', 'id', 'id_nhom_mon', 'id_danh_muc', 'id_loai'] as $pkCandidate) {
+                    if (in_array($pkCandidate, $tCols, true)) {
+                        $tPk = $pkCandidate;
+                        break;
+                    }
+                }
+                $tName = null;
+                foreach (['ten_nhom', 'ten_nhom_mon', 'ten_danh_muc', 'ten_loai', 'ten', 'name'] as $nameCandidate) {
+                    if (in_array($nameCandidate, $tCols, true)) {
+                        $tName = $nameCandidate;
+                        break;
+                    }
+                }
+                if ($tPk && $tName) {
+                    $joinSql       = "LEFT JOIN `$tbl` dm ON dc.`$catFkCol` = dm.`$tPk`";
+                    $catSelect     = "COALESCE(dm.`$tName`, 'Thể thao') AS _ten_nhom_mon";
+                    $catFilterExpr = "dm.`$tName`";
+                    break;
+                }
+            }
+        }
+    }
+}
+
+// Lấy danh sách nhóm môn thể thao cho dropdown lọc
+$categories = [];
+if ($catFilterExpr !== null) {
+    try {
+        $catRows = dbFetchAll(
+            $dbMode,
+            $conn ?? null,
+            $pdo ?? null,
+            "SELECT DISTINCT $catFilterExpr AS ten_nhom FROM dung_cu dc $joinSql WHERE $catFilterExpr IS NOT NULL AND $catFilterExpr != '' ORDER BY ten_nhom ASC"
+        );
+        $categories = array_column($catRows, 'ten_nhom');
+    } catch (Throwable $e) {
+        $categories = [];
+    }
+}
+
+// Xử lý tham số lọc & tìm kiếm
+$selectedCat = trim($_GET['nhom_mon'] ?? '');
+$keyword     = trim($_GET['q'] ?? '');
+
+$whereClauses = [];
+if ($selectedCat !== '' && $catFilterExpr !== null) {
+    $whereClauses[] = "$catFilterExpr = " . dbEscape($dbMode, $conn ?? null, $pdo ?? null, $selectedCat);
+}
+if ($keyword !== '') {
+    $escapedLike = dbEscape($dbMode, $conn ?? null, $pdo ?? null, '%' . $keyword . '%');
+    if ($codeCol !== $nameCol) {
+        $whereClauses[] = "(dc.`$nameCol` LIKE $escapedLike OR dc.`$codeCol` LIKE $escapedLike)";
+    } else {
+        $whereClauses[] = "dc.`$nameCol` LIKE $escapedLike";
+    }
+}
+$whereSql = count($whereClauses) > 0 ? ('WHERE ' . implode(' AND ', $whereClauses)) : '';
+
+// Truy vấn dữ liệu dụng cụ
+try {
+    $allFilteredRows = dbFetchAll(
+        $dbMode,
+        $conn ?? null,
+        $pdo ?? null,
+        "SELECT dc.*, $catSelect FROM dung_cu dc $joinSql $whereSql ORDER BY dc.`$idCol` ASC"
+    );
+} catch (Throwable $e) {
+    $allFilteredRows = dbFetchAll(
+        $dbMode,
+        $conn ?? null,
+        $pdo ?? null,
+        "SELECT dc.*, 'Thể thao' AS _ten_nhom_mon FROM dung_cu dc ORDER BY dc.`$idCol` ASC"
+    );
+}
+
+$totalTypes    = count($allFilteredRows);
+$sumTotalUnits = 0;
+$sumAvailUnits = 0;
+
+foreach ($allFilteredRows as $r) {
+    $t = $totalCol ? (int)$r[$totalCol] : 0;
+    $b = $borrowedCol ? (int)$r[$borrowedCol] : 0;
+    $g = $reservedCol ? (int)$r[$reservedCol] : 0;
+    $k = $brokenCol ? (int)$r[$brokenCol] : 0;
+    $a = $availCol ? (int)$r[$availCol] : max(0, $t - $b - $g - $k);
+
+    $sumTotalUnits += $t;
+    $sumAvailUnits += $a;
+}
+
+// Phân trang
+$perPage    = 5;
+$totalPages = max(1, (int)ceil($totalTypes / $perPage));
+$page       = max(1, min($totalPages, (int)($_GET['page'] ?? 1)));
+$offset     = ($page - 1) * $perPage;
+$items      = array_slice($allFilteredRows, $offset, $perPage);
+
+function buildPageUrl(int $targetPage, string $cat, string $kw): string {
+    $params = ['page' => $targetPage];
+    if ($cat !== '') $params['nhom_mon'] = $cat;
+    if ($kw !== '')  $params['q'] = $kw;
+    return 'index.php?' . http_build_query($params);
+}
 ?>
 <!DOCTYPE html>
 <html lang="vi">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title><?= $is_quan_ly ? 'Quản lý kho' : 'Tra cứu dụng cụ' ?> - Hệ thống Quản lý Kho dụng cụ Thể thao</title>
+    <title><?php echo $co_quyen_quan_ly ? 'Quản lý kho' : 'Tra cứu dụng cụ'; ?> - Hệ thống Quản lý Kho dụng cụ Thể thao</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css">
     <link rel="stylesheet" href="../assets/css/style.css">
     <style>
-        :root {
-            --sidebar-bg: #0f172a;
-            --sidebar-hover: #1e293b;
-            --sidebar-text: #cbd5e1;
-            --primary: #3b82f6;
-            --primary-dark: #2563eb;
-            --primary-soft: #eff6ff;
-            --page-bg: #f8fafc;
-            --card-bg: #ffffff;
-            --border: #e2e8f0;
-            --text-main: #0f172a;
-            --text-muted: #64748b;
-            --green: #16a34a;
-            --green-soft: #dcfce7;
-            --amber: #d97706;
-            --amber-soft: #fef3c7;
-            --red: #ef4444;
-            --red-soft: #fee2e2;
-        }
-        * { box-sizing: border-box; }
-        body {
-            margin: 0;
-            font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-            background: var(--page-bg);
-            color: var(--text-main);
-        }
-        .app-layout { display: flex; min-height: 100vh; width: 100%; }
-        .sidebar {
-            width: 248px;
-            flex-shrink: 0;
-            background: var(--sidebar-bg);
-            color: #fff;
-            display: flex;
-            flex-direction: column;
-            justify-content: space-between;
-        }
-        .brand-box {
-            display: flex;
+        /* Chỉ bổ sung style riêng cho bộ lọc, ảnh thu nhỏ, nút thao tác và phân trang để đồng bộ 100% với style.css */
+        .btn-primary-add {
+            display: inline-flex;
             align-items: center;
-            gap: 12px;
-            padding: 20px 18px;
-            border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-        }
-        .brand-logo {
-            width: 38px;
-            height: 38px;
-            border-radius: 10px;
-            background: var(--primary);
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-weight: 700;
-            font-size: 18px;
-            color: #fff;
-            flex-shrink: 0;
-        }
-        .brand-title { font-size: 14px; font-weight: 700; line-height: 1.3; }
-        .nav-section-label {
-            font-size: 11px;
-            font-weight: 700;
-            letter-spacing: 0.06em;
-            color: #64748b;
-            padding: 18px 20px 8px;
-        }
-        .nav-list {
-            list-style: none;
-            margin: 0;
-            padding: 0 12px;
-            display: flex;
-            flex-direction: column;
-            gap: 4px;
-        }
-        .nav-item a {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-            padding: 10px 12px;
-            border-radius: 8px;
-            color: var(--sidebar-text);
-            text-decoration: none;
-            font-size: 14px;
-            font-weight: 500;
-        }
-        .nav-item a:hover { background: var(--sidebar-hover); color: #fff; }
-        .nav-item a.active { background: var(--primary); color: #fff; font-weight: 600; }
-        .sidebar-bottom {
-            padding: 14px;
-            border-top: 1px solid rgba(255, 255, 255, 0.08);
-            display: flex;
-            flex-direction: column;
-            gap: 12px;
-        }
-        .warehouse-status-card {
-            background: rgba(255, 255, 255, 0.05);
-            border: 1px solid rgba(255, 255, 255, 0.08);
-            border-radius: 10px;
-            padding: 12px;
-        }
-        .warehouse-status-card .w-title { font-size: 13px; font-weight: 600; margin-bottom: 4px; }
-        .warehouse-status-card .w-sub { font-size: 12px; color: #4ade80; }
-        .user-box {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 10px;
-            padding-top: 4px;
-        }
-        .user-box-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
-        .avatar-circle {
-            width: 34px;
-            height: 34px;
-            border-radius: 999px;
-            background: #334155;
-            color: #fff;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-size: 12px;
-            font-weight: 700;
-            flex-shrink: 0;
-        }
-        .user-meta .u-name {
-            font-size: 13px;
+            gap: 8px;
+            background: #2563eb;
+            color: #ffffff;
+            font-size: 13.5px;
             font-weight: 600;
+            padding: 10px 16px;
+            border-radius: 10px;
+            text-decoration: none;
+            transition: background 0.2s;
             white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
         }
-        .user-meta .u-role { font-size: 11px; color: #94a3b8; }
-        .logout-link {
-            color: #94a3b8;
-            text-decoration: none;
-            font-size: 16px;
-            padding: 6px 8px;
-            border-radius: 6px;
+        .btn-primary-add:hover {
+            background: #1d4ed8;
         }
-        .logout-link:hover { color: #fff; background: rgba(255, 255, 255, 0.1); }
-        .main-wrapper { flex: 1; display: flex; flex-direction: column; min-width: 0; }
-        .topbar {
-            height: 60px;
-            background: var(--card-bg);
-            border-bottom: 1px solid var(--border);
-            padding: 0 28px;
+        .filter-box {
+            padding: 16px 20px;
+            margin-bottom: 20px;
+        }
+        .filter-form {
             display: flex;
             align-items: center;
-            justify-content: space-between;
-        }
-        .breadcrumb { font-size: 13px; color: var(--text-muted); display: flex; align-items: center; gap: 8px; }
-        .breadcrumb strong { color: var(--text-main); font-weight: 600; }
-        .topbar-right { display: flex; align-items: center; gap: 16px; }
-        .topbar-user { text-align: right; line-height: 1.25; }
-        .topbar-user .name { font-size: 13px; font-weight: 700; }
-        .topbar-user .role { font-size: 11px; color: var(--text-muted); }
-        .content-area { padding: 24px 28px; max-width: 1380px; width: 100%; margin: 0 auto; }
-        .hero-header h1 { margin: 0; font-size: 26px; font-weight: 700; color: var(--text-main); }
-        .hero-header p { margin: 6px 0 0; font-size: 14px; color: var(--text-muted); }
-        .action-toolbar {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
+            gap: 10px;
             flex-wrap: wrap;
-            gap: 12px;
-            margin: 20px 0;
         }
-        .filter-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
-        .select-sport, .input-search {
-            height: 40px;
+        .filter-control {
+            height: 38px;
+            padding: 0 12px;
+            border: 1px solid #cbd5e1;
+            border-radius: 8px;
+            font-family: inherit;
+            font-size: 13.5px;
+            color: inherit;
+            background: #ffffff;
+            outline: none;
+        }
+        .filter-control:focus {
+            border-color: #2563eb;
+            box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+        }
+        .filter-select {
+            min-width: 210px;
+        }
+        .filter-input {
+            min-width: 240px;
+            flex: 1;
+            max-width: 320px;
+        }
+        .btn-filter {
+            height: 38px;
             padding: 0 14px;
-            background: var(--card-bg);
-            border: 1px solid var(--border);
+            border: 1px solid #cbd5e1;
             border-radius: 8px;
-            font-size: 14px;
-            color: var(--text-main);
-        }
-        .select-sport { min-width: 240px; }
-        .input-search { min-width: 220px; }
-        .btn-add {
-            height: 40px;
-            padding: 0 18px;
-            background: var(--primary);
-            color: #fff;
-            border: none;
-            border-radius: 8px;
-            font-size: 14px;
-            font-weight: 600;
-            text-decoration: none;
+            background: #ffffff;
+            color: #334155;
+            font-family: inherit;
+            font-size: 13.5px;
+            font-weight: 500;
+            cursor: pointer;
             display: inline-flex;
             align-items: center;
             gap: 6px;
-            cursor: pointer;
         }
-        .btn-add:hover { background: var(--primary-dark); }
-        .btn-reset {
-            height: 40px;
-            padding: 0 14px;
-            background: #fff;
-            color: var(--text-muted);
-            border: 1px solid var(--border);
-            border-radius: 8px;
-            font-size: 13px;
-            text-decoration: none;
-            display: inline-flex;
-            align-items: center;
-        }
-        .alert { padding: 12px 16px; border-radius: 8px; margin-bottom: 16px; font-size: 14px; }
-        .alert-success { background: #f0fdf4; color: #15803d; border: 1px solid #bbf7d0; }
-        .alert-danger { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
-        .panel-card {
-            background: var(--card-bg);
-            border: 1px solid var(--border);
-            border-radius: 12px;
-            overflow: hidden;
-        }
-        .panel-top {
-            padding: 18px 22px;
-            border-bottom: 1px solid var(--border);
-            display: flex;
-            align-items: flex-start;
-            justify-content: space-between;
-            flex-wrap: wrap;
-            gap: 12px;
-        }
-        .panel-title-row { display: flex; align-items: center; gap: 10px; }
-        .panel-title-row h2 { margin: 0; font-size: 16px; font-weight: 700; }
-        .pill-count {
-            background: var(--primary-soft);
-            color: var(--primary-dark);
-            font-size: 12px;
-            font-weight: 600;
-            padding: 3px 10px;
-            border-radius: 999px;
-        }
-        .panel-sub { margin: 4px 0 0; font-size: 13px; color: var(--text-muted); }
-        .summary-stats { display: flex; align-items: center; gap: 14px; font-size: 13px; color: var(--text-muted); }
-        .summary-stats .avail-stat { color: var(--green); font-weight: 600; }
-        .table-wrap { width: 100%; overflow-x: auto; }
-        table.eq-table { width: 100%; border-collapse: collapse; }
-        table.eq-table th {
+        .btn-filter:hover {
             background: #f8fafc;
-            color: var(--text-muted);
-            font-size: 12px;
-            font-weight: 600;
-            text-align: left;
-            padding: 12px 16px;
-            border-bottom: 1px solid var(--border);
+            border-color: #94a3b8;
         }
-        table.eq-table th.num, table.eq-table td.num { text-align: center; }
-        table.eq-table td {
-            padding: 14px 16px;
-            border-bottom: 1px solid #f1f5f9;
+        .btn-reset-filter {
+            height: 38px;
+            padding: 0 10px;
+            color: #64748b;
+            text-decoration: none;
             font-size: 13px;
-            vertical-align: middle;
-        }
-        table.eq-table tr:hover td { background: #fafcff; }
-        .code-text { color: var(--text-muted); font-weight: 500; }
-        .thumb-box {
-            width: 44px;
-            height: 44px;
-            border-radius: 8px;
-            background: #f1f5f9;
-            border: 1px solid var(--border);
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            overflow: hidden;
-            color: #94a3b8;
-            font-size: 16px;
-        }
-        .thumb-box img { width: 100%; height: 100%; object-fit: cover; }
-        .item-name { font-weight: 700; color: var(--text-main); font-size: 14px; }
-        .item-meta { font-size: 12px; color: var(--text-muted); margin-top: 2px; }
-        .val-total { font-weight: 700; }
-        .val-muted { color: var(--text-muted); }
-        .val-avail { color: var(--green); font-weight: 700; }
-        .status-pill {
             display: inline-flex;
             align-items: center;
             gap: 5px;
-            padding: 4px 10px;
+        }
+        .btn-reset-filter:hover {
+            color: #0f172a;
+        }
+        .card-header-flex {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 12px;
+            flex-wrap: wrap;
+        }
+        .badge-type-count {
+            display: inline-block;
+            margin-left: 8px;
+            padding: 2px 9px;
             border-radius: 999px;
+            background: #eff6ff;
+            color: #2563eb;
             font-size: 12px;
             font-weight: 600;
+            vertical-align: middle;
         }
-        .status-tot { background: var(--green-soft); color: var(--green); }
-        .status-baotri { background: var(--amber-soft); color: var(--amber); }
-        .status-huhong { background: var(--red-soft); color: var(--red); }
-        .row-actions { display: inline-flex; align-items: center; gap: 6px; }
-        .icon-btn {
+        .stock-summary {
+            font-size: 13px;
+            color: #64748b;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .stock-summary .avail-text {
+            color: #16a34a;
+            font-weight: 600;
+        }
+        .thumb-box {
+            width: 38px;
+            height: 38px;
+            border-radius: 8px;
+            background: #f1f5f9;
+            border: 1px solid #e2e8f0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: #94a3b8;
+            overflow: hidden;
+        }
+        .thumb-box img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+        }
+        .item-meta {
+            font-size: 12px;
+            color: #64748b;
+            margin-top: 2px;
+        }
+        .text-center {
+            text-align: center !important;
+        }
+        .action-btns {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }
+        .btn-icon-action {
             width: 30px;
             height: 30px;
             border-radius: 7px;
-            border: 1px solid transparent;
             display: inline-flex;
             align-items: center;
             justify-content: center;
             text-decoration: none;
-            font-size: 13px;
-            cursor: pointer;
-            background: transparent;
+            font-size: 12.5px;
+            transition: background 0.15s;
         }
-        .icon-edit { color: var(--primary); background: var(--primary-soft); }
-        .icon-edit:hover { background: #dbeafe; }
-        .icon-del { color: var(--red); background: #fef2f2; }
-        .icon-del:hover { background: var(--red-soft); }
-        .panel-footer {
-            padding: 14px 22px;
-            border-top: 1px solid var(--border);
+        .btn-icon-edit {
+            background: #eff6ff;
+            color: #2563eb;
+        }
+        .btn-icon-edit:hover {
+            background: #dbeafe;
+        }
+        .btn-icon-delete {
+            background: #fef2f2;
+            color: #ef4444;
+        }
+        .btn-icon-delete:hover {
+            background: #fee2e2;
+        }
+        .table-pagination {
+            padding: 14px 20px;
+            border-top: 1px solid #e2e8f0;
             display: flex;
-            align-items: center;
             justify-content: space-between;
+            align-items: center;
+            font-size: 13px;
+            color: #64748b;
             flex-wrap: wrap;
             gap: 10px;
-            font-size: 12px;
-            color: var(--text-muted);
         }
-        .pager { display: inline-flex; align-items: center; gap: 6px; }
-        .pager a, .pager span {
-            min-width: 30px;
-            height: 30px;
-            padding: 0 8px;
-            border-radius: 7px;
-            border: 1px solid var(--border);
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            font-size: 13px;
-            text-decoration: none;
-            color: var(--text-main);
-            background: #fff;
-            transition: all 0.15s ease;
-        }
-        .pager a:hover {
-            background: var(--primary-soft);
-            border-color: var(--primary);
-            color: var(--primary-dark);
-        }
-        .pager .active-page {
-            background: var(--primary);
-            color: #fff;
-            border-color: var(--primary);
-            font-weight: 600;
-        }
-        .pager .disabled {
-            color: #cbd5e1;
-            background: #f8fafc;
-            cursor: not-allowed;
-        }
-        .formula-note {
-            margin-top: 12px;
-            font-size: 12px;
-            color: var(--text-muted);
+        .page-links {
             display: flex;
-            justify-content: space-between;
-            flex-wrap: wrap;
-            gap: 8px;
+            align-items: center;
+            gap: 5px;
         }
-        @media (max-width: 860px) { .sidebar { display: none; } }
+        .page-btn {
+            padding: 5px 11px;
+            border-radius: 7px;
+            border: 1px solid #e2e8f0;
+            background: #ffffff;
+            color: #334155;
+            text-decoration: none;
+            font-size: 12.5px;
+            font-weight: 500;
+        }
+        .page-btn:hover {
+            background: #f8fafc;
+        }
+        .page-btn.active {
+            background: #2563eb;
+            border-color: #2563eb;
+            color: #ffffff;
+        }
+        .page-btn.disabled {
+            pointer-events: none;
+            opacity: 0.45;
+        }
     </style>
 </head>
 <body>
-<div class="app-layout">
+
     <aside class="sidebar">
         <div>
-            <div class="brand-box">
-                <div class="brand-logo">⚡</div>
-                <div class="brand-title">Hệ thống Quản lý Kho dụng cụ Thể thao</div>
+            <div class="brand">
+                <div class="brand-icon"><i class="fa-solid fa-bolt"></i></div>
+                <div class="brand-name">
+                    Hệ thống Quản lý<br>
+                    Kho dụng cụ<br>
+                    Thể thao
+                </div>
             </div>
-            <div class="nav-section-label">
-                <?= $is_quan_ly ? 'KHÔNG GIAN QUẢN TRỊ' : 'KHÔNG GIAN SINH VIÊN' ?>
+
+            <div class="nav-section-title">
+                <?php echo $vai_tro === 'nguoimuon' ? 'Không gian sinh viên' : 'Không gian quản trị'; ?>
             </div>
-            <ul class="nav-list">
-                <li class="nav-item">
-                    <a href="../auth/dashboard.php"><span>⊞</span><span>Trang chủ</span></a>
+
+            <ul class="nav-menu">
+                <li>
+                    <a href="../auth/dashboard.php" class="nav-link">
+                        <i class="fa-solid fa-table-cells-large"></i> Trang chủ
+                    </a>
                 </li>
 
                 <?php if ($vai_tro === 'admin'): ?>
-                    <li class="nav-item">
-                        <a href="../auth/index.php"><span>👥</span><span>Quản lý tài khoản</span></a>
+                    <li>
+                        <a href="../auth/index.php" class="nav-link">
+                            <i class="fa-solid fa-users"></i> Quản lý tài khoản
+                        </a>
                     </li>
                 <?php endif; ?>
 
-                <?php if ($is_quan_ly): ?>
-                    <li class="nav-item">
-                        <a href="index.php" class="active"><span>📦</span><span>Quản lý kho</span></a>
+                <?php if ($co_quyen_quan_ly): ?>
+                    <li>
+                        <a href="index.php" class="nav-link active">
+                            <i class="fa-solid fa-cube"></i> Quản lý kho
+                        </a>
                     </li>
-                    <li class="nav-item">
-                        <a href="../muontra/index.php"><span>✓</span><span>Duyệt phiếu</span></a>
+                    <li>
+                        <a href="../muontra/index.php" class="nav-link">
+                            <i class="fa-regular fa-circle-check"></i> Duyệt phiếu
+                        </a>
                     </li>
-                    <li class="nav-item">
-                        <a href="../muontra/index.php?trang_thai=Quá+hạn"><span>⚠</span><span>Quản lý bàn giao/vi phạm</span></a>
+                    <li>
+                        <a href="../muontra/index.php?trang_thai=Quá+hạn" class="nav-link">
+                            <i class="fa-solid fa-triangle-exclamation"></i> Quản lý bàn giao/vi phạm
+                        </a>
                     </li>
                 <?php else: ?>
-                    <li class="nav-item">
-                        <a href="index.php" class="active"><span>🏀</span><span>Tra cứu dụng cụ</span></a>
+                    <li>
+                        <a href="index.php" class="nav-link active">
+                            <i class="fa-solid fa-basketball"></i> Tra cứu dụng cụ
+                        </a>
                     </li>
-                    <li class="nav-item">
-                        <a href="../muontra/index.php"><span>📄</span><span>Phiếu mượn của tôi</span></a>
+                    <li>
+                        <a href="../muontra/index.php" class="nav-link">
+                            <i class="fa-solid fa-file-lines"></i> Phiếu mượn của tôi
+                        </a>
                     </li>
                 <?php endif; ?>
             </ul>
         </div>
 
         <div class="sidebar-bottom">
-            <div class="warehouse-status-card">
-                <div class="w-title">Kho dụng cụ thể thao</div>
-                <div class="w-sub">● Hệ thống đang hoạt động</div>
+            <div class="system-status-box">
+                <div class="system-status-title"><i class="fa-solid fa-box-archive"></i> Kho dụng cụ thể thao</div>
+                <div class="system-status-sub"><span class="dot-green"></span> Hệ thống đang hoạt động</div>
             </div>
-            <div class="user-box">
-                <div class="user-box-left">
-                    <div class="avatar-circle"><?= htmlspecialchars($initials, ENT_QUOTES, 'UTF-8') ?></div>
-                    <div class="user-meta">
-                        <div class="u-name"><?= htmlspecialchars($ho_ten, ENT_QUOTES, 'UTF-8') ?></div>
-                        <div class="u-role"><?= $ten_vai_tro ?></div>
+
+            <div class="user-footer">
+                <div class="user-footer-info">
+                    <div class="avatar-circle"><?php echo htmlspecialchars($initials, ENT_QUOTES, 'UTF-8'); ?></div>
+                    <div>
+                        <div class="user-footer-name"><?php echo htmlspecialchars($ho_ten, ENT_QUOTES, 'UTF-8'); ?></div>
+                        <div class="user-footer-role"><?php echo $ten_vai_tro; ?></div>
                     </div>
                 </div>
-                <a href="../auth/logout.php" class="logout-link" title="Đăng xuất">⎋</a>
+                <a href="../auth/logout.php" class="btn-logout" title="Đăng xuất">
+                    <i class="fa-solid fa-right-from-bracket"></i>
+                </a>
             </div>
         </div>
     </aside>
 
     <div class="main-wrapper">
-        <header class="topbar">
+        <header class="top-header">
             <div class="breadcrumb">
-                <span>🏠</span>
+                <a href="../auth/dashboard.php" style="color: inherit; text-decoration: none;" title="Trang chủ">
+                    <i class="fa-solid fa-house"></i>
+                </a>
                 <span>/</span>
-                <strong><?= $is_quan_ly ? 'Quản lý kho' : 'Tra cứu dụng cụ' ?></strong>
+                <span class="current"><?php echo $co_quyen_quan_ly ? 'Quản lý kho' : 'Tra cứu dụng cụ'; ?></span>
             </div>
-            <div class="topbar-right">
-                <span>🔔</span>
-                <div class="topbar-user">
-                    <div class="name">Chào mừng <?= htmlspecialchars($ho_ten, ENT_QUOTES, 'UTF-8') ?></div>
-                    <div class="role"><?= $ten_vai_tro ?></div>
-                </div>
-                <div class="avatar-circle" style="background:#dbeafe;color:#1d4ed8;">
-                    <?= htmlspecialchars($initials, ENT_QUOTES, 'UTF-8') ?>
+            <div class="header-right">
+                <button type="button" class="icon-btn" title="Thông báo"><i class="fa-regular fa-bell"></i></button>
+                <div class="header-user">
+                    <div>
+                        <div class="header-user-name">Chào mừng <?php echo htmlspecialchars($ho_ten, ENT_QUOTES, 'UTF-8'); ?></div>
+                        <div class="header-user-role"><?php echo $ten_vai_tro; ?></div>
+                    </div>
+                    <div class="header-avatar"><?php echo htmlspecialchars($initials, ENT_QUOTES, 'UTF-8'); ?></div>
                 </div>
             </div>
         </header>
 
-        <main class="content-area">
-            <div class="hero-header">
-                <h1><?= $is_quan_ly ? 'Hệ thống Quản lý Kho dụng cụ Thể thao' : 'Tra cứu dụng cụ thể thao' ?></h1>
-                <p><?= $is_quan_ly ? 'Quản lý danh mục, theo dõi số lượng và tình trạng dụng cụ trong kho.' : 'Xem danh sách dụng cụ và số lượng khả dụng trong kho.' ?></p>
-            </div>
-
-            <?php if ($thong_bao !== ''): ?>
-                <div class="alert alert-<?= $loai_thong_bao === 'danger' ? 'danger' : 'success' ?>">
-                    <?= htmlspecialchars($thong_bao, ENT_QUOTES, 'UTF-8') ?>
+        <main class="content">
+            <div class="page-header">
+                <div>
+                    <h1 class="page-title"><?php echo $co_quyen_quan_ly ? 'Quản lý kho dụng cụ' : 'Danh mục dụng cụ thể thao'; ?></h1>
+                    <p class="page-subtitle">Quản lý danh mục, theo dõi số lượng và tình trạng dụng cụ trong kho.</p>
                 </div>
-            <?php endif; ?>
-
-            <div class="action-toolbar">
-                <form method="GET" action="index.php" class="filter-controls">
-                    <select name="loai_dc" class="select-sport" onchange="this.form.submit()">
-                        <option value="">Chọn nhóm môn thể thao</option>
-                        <?php foreach ($ds_loai as $loai): ?>
-                            <option value="<?= htmlspecialchars($loai, ENT_QUOTES, 'UTF-8') ?>" <?= $loai_loc === $loai ? 'selected' : '' ?>>
-                                <?= htmlspecialchars($loai, ENT_QUOTES, 'UTF-8') ?>
-                            </option>
-                        <?php endforeach; ?>
-                    </select>
-                    <input type="text" name="q" class="input-search" placeholder="Tìm tên dụng cụ..." value="<?= htmlspecialchars($keyword, ENT_QUOTES, 'UTF-8') ?>">
-                    <button type="submit" class="btn-reset" style="cursor:pointer;background:#fff;">Tìm kiếm</button>
-                    <?php if ($keyword !== '' or $loai_loc !== ''): ?>
-                        <a href="index.php" class="btn-reset">Đặt lại</a>
-                    <?php endif; ?>
-                </form>
-
-                <?php if ($is_quan_ly): ?>
-                    <a href="them.php" class="btn-add">+ Thêm dụng cụ</a>
+                <?php if ($co_quyen_quan_ly): ?>
+                    <a href="them.php" class="btn-primary-add">
+                        <i class="fa-solid fa-plus"></i> Thêm dụng cụ
+                    </a>
                 <?php endif; ?>
             </div>
 
-            <section class="panel-card">
-                <div class="panel-top">
+            <!-- Thanh lọc & tìm kiếm -->
+            <div class="card filter-box">
+                <form method="GET" action="index.php" class="filter-form">
+                    <select name="nhom_mon" class="filter-control filter-select" onchange="this.form.submit()">
+                        <option value="">Chọn nhóm môn thể thao</option>
+                        <?php foreach ($categories as $cat): ?>
+                            <option value="<?php echo htmlspecialchars($cat, ENT_QUOTES, 'UTF-8'); ?>" <?php echo $selectedCat === $cat ? 'selected' : ''; ?>>
+                                <?php echo htmlspecialchars($cat, ENT_QUOTES, 'UTF-8'); ?>
+                            </option>
+                        <?php endforeach; ?>
+                    </select>
+
+                    <input
+                        type="text"
+                        name="q"
+                        class="filter-control filter-input"
+                        placeholder="Tìm tên dụng cụ..."
+                        value="<?php echo htmlspecialchars($keyword, ENT_QUOTES, 'UTF-8'); ?>"
+                    >
+
+                    <button type="submit" class="btn-filter">
+                        <i class="fa-solid fa-magnifying-glass"></i> Tìm kiếm
+                    </button>
+
+                    <?php if ($selectedCat !== '' || $keyword !== ''): ?>
+                        <a href="index.php" class="btn-reset-filter">
+                            <i class="fa-solid fa-rotate-left"></i> Đặt lại
+                        </a>
+                    <?php endif; ?>
+                </form>
+            </div>
+
+            <!-- Bảng chi tiết kho thiết bị -->
+            <div class="card">
+                <div class="card-header card-header-flex">
                     <div>
-                        <div class="panel-title-row">
-                            <h2>Chi tiết Kho thiết bị</h2>
-                            <span class="pill-count"><?= $tong_loai ?> loại dụng cụ</span>
-                        </div>
-                        <p class="panel-sub">Danh sách dụng cụ và số lượng hiện có trong kho (Trang <?= $page ?>/<?= $tong_trang ?>).</p>
+                        <h2 class="card-title">
+                            Chi tiết Kho thiết bị
+                            <span class="badge-type-count"><?php echo $totalTypes; ?> loại dụng cụ</span>
+                        </h2>
+                        <p class="card-subtitle">
+                            Danh sách dụng cụ và số lượng hiện có trong kho (Trang <?php echo $page; ?>/<?php echo $totalPages; ?>).
+                        </p>
                     </div>
-                    <div class="summary-stats">
-                        <span><?= $tong_tat_ca ?> dụng cụ</span>
+                    <div class="stock-summary">
+                        <span><?php echo $sumTotalUnits; ?> dụng cụ</span>
                         <span>•</span>
-                        <span class="avail-stat">● <?= $tong_kha_dung ?> khả dụng</span>
+                        <span class="avail-text"><?php echo $sumAvailUnits; ?> khả dụng</span>
                     </div>
                 </div>
 
-                <div class="table-wrap">
-                    <table class="eq-table">
+                <div class="table-responsive">
+                    <table>
                         <thead>
                             <tr>
                                 <th>Mã đồ dùng</th>
                                 <th>Hình ảnh</th>
                                 <th>Tên dụng cụ</th>
-                                <th class="num">Tổng số lượng</th>
-                                <th class="num">Đang mượn</th>
-                                <th class="num">Được giữ</th>
-                                <th class="num">Không thể cho mượn</th>
-                                <th class="num">Khả dụng</th>
-                                <th class="num">Tình trạng</th>
-                                <?php if ($is_quan_ly): ?>
-                                    <th class="num">Hành động</th>
+                                <th class="text-center">Tổng số lượng</th>
+                                <th class="text-center">Đang mượn</th>
+                                <th class="text-center">Được giữ</th>
+                                <th class="text-center">Không thể cho mượn</th>
+                                <th class="text-center">Khả dụng</th>
+                                <th class="text-center">Tình trạng</th>
+                                <?php if ($co_quyen_quan_ly): ?>
+                                    <th class="text-center">Hành động</th>
                                 <?php endif; ?>
                             </tr>
                         </thead>
                         <tbody>
-                            <?php if ($so_luong_hien_thi > 0): ?>
-                                <?php foreach ($items as $row): ?>
-                                    <?php
-                                    $ma_code = 'DC' . str_pad((string)(int)$row['ma_dc'], 3, '0', STR_PAD_LEFT);
-                                    $tt = $row['tinh_trang'];
-                                    $pillClass = 'status-tot';
-                                    if ($tt === 'Bảo trì') {
-                                        $pillClass = 'status-baotri';
-                                    } elseif ($tt === 'Hư hỏng') {
-                                        $pillClass = 'status-huhong';
+                            <?php if (empty($items)): ?>
+                                <tr>
+                                    <td colspan="<?php echo $co_quyen_quan_ly ? 10 : 9; ?>" style="text-align: center; padding: 28px; color: #64748b;">
+                                        Không tìm thấy dụng cụ nào phù hợp trong kho.
+                                    </td>
+                                </tr>
+                            <?php else: ?>
+                                <?php foreach ($items as $row):
+                                    $idVal       = $row[$idCol] ?? '';
+                                    $rawCode     = (string)($row[$codeCol] ?? $idVal);
+                                    $codeVal     = ctype_digit($rawCode) ? ('DC' . str_pad($rawCode, 3, '0', STR_PAD_LEFT)) : $rawCode;
+                                    $nameVal     = $row[$nameCol] ?? 'Chưa đặt tên';
+                                    $catVal      = $row['_ten_nhom_mon'] ?? 'Thể thao';
+                                    $unitVal     = $unitCol ? ($row[$unitCol] ?? 'Cái') : 'Cái';
+                                    $imgVal      = $imgCol ? trim((string)($row[$imgCol] ?? '')) : '';
+
+                                    $totalVal    = $totalCol ? (int)$row[$totalCol] : 0;
+                                    $borrowedVal = $borrowedCol ? (int)$row[$borrowedCol] : 0;
+                                    $reservedVal = $reservedCol ? (int)$row[$reservedCol] : 0;
+                                    $brokenVal   = $brokenCol ? (int)$row[$brokenCol] : 0;
+                                    $availVal    = $availCol ? (int)$row[$availCol] : max(0, $totalVal - $borrowedVal - $reservedVal - $brokenVal);
+
+                                    $statusVal   = $statusCol ? trim((string)($row[$statusCol] ?? 'Tốt')) : 'Tốt';
+                                    if ($statusVal === '') $statusVal = 'Tốt';
+
+                                    $statusLower = mb_strtolower($statusVal, 'UTF-8');
+                                    $pillClass   = 'pill-green';
+                                    if (str_contains($statusLower, 'bảo trì') || str_contains($statusLower, 'cũ')) {
+                                        $pillClass = 'pill-amber';
+                                    } elseif (str_contains($statusLower, 'hỏng') || str_contains($statusLower, 'ngừng')) {
+                                        $pillClass = 'pill-red';
                                     }
-                                    ?>
+                                ?>
                                     <tr>
-                                        <td class="code-text"><?= htmlspecialchars($ma_code, ENT_QUOTES, 'UTF-8') ?></td>
+                                        <td><strong><?php echo htmlspecialchars($codeVal, ENT_QUOTES, 'UTF-8'); ?></strong></td>
                                         <td>
                                             <div class="thumb-box">
-                                                <?php if (!empty($row['hinh_anh'])): ?>
-                                                    <img src="../assets/images/<?= htmlspecialchars(basename($row['hinh_anh']), ENT_QUOTES, 'UTF-8') ?>" alt="<?= htmlspecialchars($row['ten_dc'], ENT_QUOTES, 'UTF-8') ?>">
+                                                <?php if ($imgVal !== ''): ?>
+                                                    <img src="<?php echo htmlspecialchars($imgVal, ENT_QUOTES, 'UTF-8'); ?>" alt="<?php echo htmlspecialchars($nameVal, ENT_QUOTES, 'UTF-8'); ?>">
                                                 <?php else: ?>
-                                                    🖼
+                                                    <i class="fa-regular fa-image"></i>
                                                 <?php endif; ?>
                                             </div>
                                         </td>
                                         <td>
-                                            <div class="item-name"><?= htmlspecialchars($row['ten_dc'], ENT_QUOTES, 'UTF-8') ?></div>
-                                            <div class="item-meta"><?= htmlspecialchars($row['loai_dc'], ENT_QUOTES, 'UTF-8') ?> · Đơn vị: <?= htmlspecialchars($row['don_vi_tinh'], ENT_QUOTES, 'UTF-8') ?></div>
+                                            <strong><?php echo htmlspecialchars($nameVal, ENT_QUOTES, 'UTF-8'); ?></strong>
+                                            <div class="item-meta">
+                                                <?php echo htmlspecialchars($catVal, ENT_QUOTES, 'UTF-8'); ?> • Đơn vị: <?php echo htmlspecialchars($unitVal, ENT_QUOTES, 'UTF-8'); ?>
+                                            </div>
                                         </td>
-                                        <td class="num val-total"><?= (int)$row['so_luong_tong'] ?></td>
-                                        <td class="num val-muted"><?= (int)$row['dang_muon_hien_thi'] ?></td>
-                                        <td class="num val-muted"><?= (int)$row['duoc_giu_hien_thi'] ?></td>
-                                        <td class="num val-muted"><?= (int)$row['khong_cho_muon_hien_thi'] ?></td>
-                                        <td class="num val-avail"><?= (int)$row['so_luong_kha_dung'] ?></td>
-                                        <td class="num">
-                                            <span class="status-pill <?= $pillClass ?>">• <?= htmlspecialchars($tt, ENT_QUOTES, 'UTF-8') ?></span>
+                                        <td class="text-center"><strong><?php echo $totalVal; ?></strong></td>
+                                        <td class="text-center"><?php echo $borrowedVal; ?></td>
+                                        <td class="text-center"><?php echo $reservedVal; ?></td>
+                                        <td class="text-center"><?php echo $brokenVal; ?></td>
+                                        <td class="text-center" style="font-weight: 700; color: <?php echo $availVal > 0 ? '#16a34a' : '#dc2626'; ?>;">
+                                            <?php echo $availVal; ?>
                                         </td>
-                                        <?php if ($is_quan_ly): ?>
-                                            <td class="num">
-                                                <div class="row-actions">
-                                                    <a href="sua.php?ma_dc=<?= (int)$row['ma_dc'] ?>" class="icon-btn icon-edit" title="Sửa dụng cụ">✎</a>
-                                                    <form method="POST" action="xoa.php" style="display:inline;" onsubmit="return confirm('Xóa dụng cụ này?');">
-                                                        <input type="hidden" name="ma_dc" value="<?= (int)$row['ma_dc'] ?>">
-                                                        <button type="submit" class="icon-btn icon-del" title="Xóa dụng cụ">🗑</button>
-                                                    </form>
+                                        <td class="text-center">
+                                            <span class="pill <?php echo $pillClass; ?>">
+                                                <?php echo htmlspecialchars($statusVal, ENT_QUOTES, 'UTF-8'); ?>
+                                            </span>
+                                        </td>
+                                        <?php if ($co_quyen_quan_ly): ?>
+                                            <td class="text-center">
+                                                <div class="action-btns">
+                                                    <a href="sua.php?id=<?php echo urlencode((string)$idVal); ?>" class="btn-icon-action btn-icon-edit" title="Sửa dụng cụ">
+                                                        <i class="fa-solid fa-pen"></i>
+                                                    </a>
+                                                    <a href="xoa.php?id=<?php echo urlencode((string)$idVal); ?>"
+                                                       class="btn-icon-action btn-icon-delete"
+                                                       title="Xóa dụng cụ"
+                                                       onclick="return confirm('Bạn có chắc chắn muốn xóa dụng cụ <?php echo htmlspecialchars(addslashes($nameVal), ENT_QUOTES, 'UTF-8'); ?> không?');">
+                                                        <i class="fa-regular fa-trash-can"></i>
+                                                    </a>
                                                 </div>
                                             </td>
                                         <?php endif; ?>
                                     </tr>
                                 <?php endforeach; ?>
-                            <?php else: ?>
-                                <tr>
-                                    <td colspan="<?= $is_quan_ly ? 10 : 9 ?>" style="text-align:center;color:var(--text-muted);padding:28px;">
-                                        Chưa có dụng cụ nào khớp với bộ lọc hiện tại.
-                                    </td>
-                                </tr>
                             <?php endif; ?>
                         </tbody>
                     </table>
                 </div>
 
-                <div class="panel-footer">
-                    <span>Hiển thị <?= $tu_muc ?>–<?= $den_muc ?> trong tổng số <?= $tong_loai ?> loại dụng cụ</span>
-                    <div class="pager">
-                        <?php if ($page > 1): ?>
-                            <a href="<?= htmlspecialchars($tao_link_trang($page - 1), ENT_QUOTES, 'UTF-8') ?>" title="Trang trước">‹</a>
-                        <?php else: ?>
-                            <span class="disabled">‹</span>
-                        <?php endif; ?>
-
-                        <?php
-                        $bat_dau = max(1, $page - 2);
-                        $ket_thuc = min($tong_trang, max(5, $page + 2));
-                        if ($ket_thuc - $bat_dau < 4) {
-                            $bat_dau = max(1, $ket_thuc - 4);
-                        }
-                        for ($p = $bat_dau; $p <= $ket_thuc; $p++):
-                        ?>
-                            <?php if ($p === $page): ?>
-                                <span class="active-page"><?= $p ?></span>
-                            <?php else: ?>
-                                <a href="<?= htmlspecialchars($tao_link_trang($p), ENT_QUOTES, 'UTF-8') ?>"><?= $p ?></a>
-                            <?php endif; ?>
-                        <?php endfor; ?>
-
-                        <?php if ($page < $tong_trang): ?>
-                            <a href="<?= htmlspecialchars($tao_link_trang($page + 1), ENT_QUOTES, 'UTF-8') ?>" title="Trang sau">›</a>
-                        <?php else: ?>
-                            <span class="disabled">›</span>
-                        <?php endif; ?>
+                <!-- Phân trang -->
+                <div class="table-pagination">
+                    <div>
+                        Hiển thị <?php echo count($items); ?> / <?php echo $totalTypes; ?> loại dụng cụ
                     </div>
+                    <?php if ($totalPages > 1): ?>
+                        <div class="page-links">
+                            <a href="<?php echo buildPageUrl(max(1, $page - 1), $selectedCat, $keyword); ?>"
+                               class="page-btn <?php echo $page <= 1 ? 'disabled' : ''; ?>">
+                                Trước
+                            </a>
+                            <?php for ($p = 1; $p <= $totalPages; $p++): ?>
+                                <a href="<?php echo buildPageUrl($p, $selectedCat, $keyword); ?>"
+                                   class="page-btn <?php echo $p === $page ? 'active' : ''; ?>">
+                                    <?php echo $p; ?>
+                                </a>
+                            <?php endfor; ?>
+                            <a href="<?php echo buildPageUrl(min($totalPages, $page + 1), $selectedCat, $keyword); ?>"
+                               class="page-btn <?php echo $page >= $totalPages ? 'disabled' : ''; ?>">
+                                Sau
+                            </a>
+                        </div>
+                    <?php endif; ?>
                 </div>
-            </section>
+            </div>
 
-            <div class="formula-note">
-                <span>ⓘ Số lượng khả dụng = Tổng số lượng − Đang mượn − Được giữ − Không thể cho mượn.</span>
-                <span>Hệ thống Quản lý Kho dụng cụ Thể thao · <?= $is_quan_ly ? 'Quản lý kho' : 'Tra cứu dụng cụ' ?></span>
+            <div class="page-note">
+                <span><i class="fa-solid fa-circle-info"></i> Dữ liệu đồng bộ trực tiếp từ bảng <code>dung_cu</code>.</span>
+                <span>Hệ thống Quản lý Kho dụng cụ Thể thao · Quản lý kho</span>
             </div>
         </main>
     </div>
-</div>
-<script src="../assets/js/main.js"></script>
+
 </body>
 </html>
